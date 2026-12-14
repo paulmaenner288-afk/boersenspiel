@@ -5,7 +5,7 @@ import * as api from './api.js';
 import * as market from './market.js';
 import { game, prefs, setPrefs, hasGame } from './store.js';
 import * as trade from './trade.js';
-import { isCrypto } from './symbols.js';
+import { isCrypto, BENCHMARKS } from './symbols.js';
 import { updateQuoteNodes, updateAllMarketPills, toast, marketPill } from './ui.js';
 import * as home from './views/home.js';
 import * as search from './views/search.js';
@@ -13,13 +13,17 @@ import * as stock from './views/stock.js';
 import * as depot from './views/depot.js';
 import * as settings from './views/settings.js';
 import * as onboarding from './views/onboarding.js';
+import * as watchlist from './views/watchlist.js';
+import * as lexicon from './views/lexicon.js';
 
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.1.1';
 
 const ROUTES = [
   { re: /^#?\/?$/, name: 'home', view: home, nav: 'home' },
   { re: /^#\/suche$/, name: 'search', view: search, nav: 'search' },
   { re: /^#\/depot$/, name: 'depot', view: depot, nav: 'depot' },
+  { re: /^#\/watchlist(?:\/([^/]+))?$/, name: 'watchlist', view: watchlist, nav: 'watchlist' },
+  { re: /^#\/lexikon(?:\/([^/]+))?$/, name: 'lexicon', view: lexicon, nav: 'lexicon' },
   { re: /^#\/einstellungen$/, name: 'settings', view: settings, nav: 'settings' },
   { re: /^#\/aktie\/([^/]+)$/, name: 'stock', view: stock, nav: null },
 ];
@@ -97,7 +101,7 @@ function mount(r, keepScroll) {
   observeView();
   if (keepScroll) window.scrollTo(0, y);
   else window.scrollTo(0, 0);
-  const titles = { home: 'Übersicht', search: 'Suchen', depot: 'Depot', settings: 'Einstellungen', onboarding: 'Willkommen' };
+  const titles = { home: 'Übersicht', search: 'Suchen', depot: 'Depot', watchlist: 'Watchlist', lexicon: 'Lexikon', settings: 'Einstellungen', onboarding: 'Willkommen' };
   document.title = r.name === 'stock' ? `${decodeURIComponent(r.params[0] || '')} · Börsenspiel` : `${titles[r.name] || ''} · Börsenspiel`;
   scheduleTick();
 }
@@ -135,9 +139,10 @@ function tick() {
   const liveOk = api.live.connected;
   const now = Date.now();
   const want = new Map();
-  const add = (sym, prio, ttl) => {
+  // live = false: nur regelmäßig abfragen, nicht über die Live-Verbindung abonnieren
+  const add = (sym, prio, ttl, live = true) => {
     const c = want.get(sym);
-    want.set(sym, { prio: Math.max(prio, c?.prio ?? 0), ttl: Math.min(ttl, c?.ttl ?? Infinity) });
+    want.set(sym, { prio: Math.max(prio, c?.prio ?? 0), ttl: Math.min(ttl, c?.ttl ?? Infinity), live: live || !!c?.live });
   };
   const closedTTL = sess.state === 'closed' ? 10 * 60e3 : 2 * 60e3;
   // Krypto wird rund um die Uhr gehandelt – dort gilt immer der Takt wie bei offener Börse.
@@ -147,7 +152,11 @@ function tick() {
     for (const sym of Object.keys(game.positions)) add(sym, 20, open(sym) ? (liveOk ? 90e3 : 60e3) : 15 * 60e3);
     for (const o of trade.openOrders(game)) add(o.sym, 25, open(o.sym) ? (liveOk ? 45e3 : 20e3) : 15 * 60e3);
     add('SPY', 10, regular ? 120e3 : 15 * 60e3);
+    // Vergleichswerte fürs Depot (S&P 500, Nasdaq-100 …): etwa alle 5 Minuten für den Verlauf
+    for (const { sym } of BENCHMARKS) add(sym, 5, open(sym) ? 4.5 * 60e3 : 15 * 60e3, false);
   }
+  // Werte, die die aktuelle Seite braucht, auch wenn sie nicht im Bild sind (z. B. Watchlist)
+  for (const sym of current?.inst?.wants?.() || []) add(sym, 22, open(sym) ? (liveOk ? 60e3 : 30e3) : closedTTL);
   for (const [sym, { prio, ttl }] of want) {
     if (api.isFetching(sym)) continue;
     const err = api.quoteError(sym);
@@ -157,7 +166,7 @@ function tick() {
     if (!q || q.restored || now - q.fetchedAt > ttl) api.fetchQuote(sym, { priority: prio }).catch(() => {});
   }
   // Live-Verbindung nur, wenn es Abschlüsse gibt: Aktien während der regulären Handelszeit, Krypto immer
-  const liveSyms = [...want.entries()].filter(([s]) => open(s)).sort((a, b) => b[1].prio - a[1].prio).map(([s]) => s);
+  const liveSyms = [...want.entries()].filter(([s, w]) => w.live && open(s)).sort((a, b) => b[1].prio - a[1].prio).map(([s]) => s);
   if (liveSyms.length) {
     api.live.setSymbols(liveSyms);
     api.live.start();

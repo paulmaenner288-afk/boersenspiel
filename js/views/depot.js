@@ -1,30 +1,51 @@
-// Depot: Positionen mit Kaufkurs, Wert, Gewinn/Verlust. Pro: Aufteilung, S&P-500-Vergleich, Orders, Transaktionen.
+// Depot: Übersicht, Verlauf mit Zeiträumen, Positionen, Kennzahlen, Aufteilung nach Art,
+// Vergleich mit Indizes. Pro zusätzlich: Aufteilung nach Werten, Orders, Transaktionen.
 
-import { el, icon, fmtMoney, fmtPrice, fmtPct, fmtQty, fmtStamp, fmtDate, fmtDateTime, fmtClock, toneOf, berlinDayKey, setKids, addKids } from '../util.js';
-import { game, prefs } from '../store.js';
+import { el, icon, fmtMoney, fmtPrice, fmtPct, fmtQty, fmtStamp, fmtDate, fmtDateTime, fmtClock, toneOf, setKids, addKids } from '../util.js';
+import { game, prefs, setPrefs, setBenchStart } from '../store.js';
 import { valuation, positionStats, openOrders } from '../trade.js';
 import { LineChart, allocationBar } from '../charts.js';
 import * as api from '../api.js';
-import { avatar, labelInfo, emptyState, qNode, infoBtn } from '../ui.js';
+import { avatar, labelInfo, emptyState, qNode, infoBtn, segmented } from '../ui.js';
 import { orderItem } from './stock.js';
-import { displaySym, isCrypto, unitOf } from '../symbols.js';
+import { displaySym, isCrypto, unitOf, BENCHMARKS } from '../symbols.js';
+import * as stats from '../stats.js';
+
+const SLOT_COUNT = 6;
+const MIN_SPAN = 15 * 60e3; // Charts erst ab 15 Minuten Verlauf – vorher sagen sie nichts aus
 
 // „3,5 Stk.“ bzw. „0,0015 BTC“
 const qtyText = (sym, q) => `${fmtQty(q)} ${isCrypto(sym) ? unitOf(sym) : 'Stk.'}`;
 
-const SLOT_COUNT = 6;
+// Verlauf des Gesamtvermögens + aktueller Wert als letzter Punkt
+function allPoints(g, v) {
+  const pts = g.history.map((p) => ({ t: p.t, v: p.v }));
+  if (!v.missing.length && Date.now() > (pts.at(-1)?.t || 0)) pts.push({ t: Date.now(), v: v.total });
+  return pts;
+}
+
+// Achsenbeschriftung passend zur Spanne
+function tickFmt(span) {
+  return (t) => (span < 2 * 864e5 ? fmtClock(t, false) : span < 400 * 864e5 ? fmtDate(t, { day: '2-digit', month: '2-digit' }) : fmtDate(t, { month: 'short', year: '2-digit' }));
+}
+
+function changeNode(c, { pct = true } = {}) {
+  if (!c) return el('span', { text: '–' });
+  const tone = toneOf(c.abs, 0.005);
+  return el('span', { class: `tone-${tone}`, text: `${fmtMoney(c.abs, { sign: true })}${pct ? ` (${fmtPct(c.pct)})` : ''}` });
+}
 
 export function render(root) {
   const g = game;
   const pro = prefs.pro;
   const disposers = [];
 
+  // ---------- Übersicht ----------
   const summary = el('section', { class: 'card' });
-  function renderSummary() {
-    const v = valuation(g);
+  function renderSummary(v) {
     const realized = g.transactions.filter((t) => t.side === 'sell').reduce((s, t) => s + (t.pnl || 0), 0);
     const fees = g.transactions.reduce((s, t) => s + (t.fee || 0), 0);
-    setKids(summary, 
+    setKids(summary,
       el('div', { class: 'stats stats-4' },
         statBig(labelInfo('Gesamtvermögen', 'vermoegen'), fmtMoney(v.total)),
         statBig('Depotwert', fmtMoney(v.value)),
@@ -37,11 +58,62 @@ export function render(root) {
         stat('Bezahlte Gebühren', fmtMoney(fees)),
         stat('Eingesetzt (offen)', fmtMoney(v.cost)),
       ) : null,
-      v.missing.length ? el('p', { class: 'muted small', text: `Für ${v.missing.join(', ')} fehlt noch ein Kurs – dort zählt bis dahin der Kaufwert.` }) : null,
+      v.missing.length ? el('p', { class: 'muted small', text: `Für ${v.missing.map(displaySym).join(', ')} fehlt noch ein Kurs – dort zählt bis dahin der Kaufwert.` }) : null,
     );
   }
 
-  // Positionen
+  // ---------- Verlauf mit Zeiträumen ----------
+  let period = stats.PERIODS.some((p) => p.key === prefs.depotPeriod) ? prefs.depotPeriod : 'start';
+  const histSum = el('div', { class: 'chart-summary' });
+  const histHost = el('div', { class: 'chart-host' });
+  const histMsg = el('p', { class: 'muted small' });
+  const histCard = el('section', { class: 'card chart-card' },
+    el('h2', { class: 'card-title', text: 'Verlauf deines Vermögens' }),
+    el('div', { class: 'chart-head' },
+      segmented(stats.PERIODS.map((p) => ({ value: p.key, label: p.label })), period, (k) => {
+        period = k;
+        setPrefs({ depotPeriod: k }, { silent: true });
+        renderHist(valuation(g));
+      }, { label: 'Zeitraum' }),
+      infoBtn('verlauf'),
+    ),
+    histSum, histHost, histMsg,
+  );
+  const histChart = new LineChart(histHost, { height: 200, label: 'Verlauf deines Gesamtvermögens' });
+  disposers.push(() => histChart.destroy());
+
+  function renderHist(v) {
+    const pts = allPoints(g, v);
+    const now = Date.now();
+    const per = stats.PERIODS.find((p) => p.key === period);
+    const from = stats.periodStart(period, now, g.createdAt);
+    const ch = stats.changeSince(pts, pts.at(-1).v, from);
+    const ref = stats.valueAt(pts, from);
+    const series = [{ t: from, v: ref.v }, ...pts.filter((p) => p.t > from)];
+    const younger = period !== 'start' && from === g.createdAt;
+    const label = younger ? 'seit Spielstart' : period === 'heute' ? 'heute (seit 0:00 Uhr)' : per.text;
+    const tone = toneOf(ch.abs, 0.005);
+    histSum.className = `chart-summary tone-${tone}`;
+    histSum.textContent = `${tone === 'up' ? '▲' : tone === 'down' ? '▼' : ''} ${fmtMoney(ch.abs, { sign: true })} (${fmtPct(ch.pct)}) ${label}`.trim();
+    const enough = series.length >= 2 && series.at(-1).t - series[0].t >= MIN_SPAN;
+    histHost.hidden = !enough;
+    histMsg.textContent = enough
+      ? 'Gespeichert wird alle 5 Minuten, solange die App geöffnet ist (ältere Tage stündlich bzw. täglich).'
+      : 'Dein Verlauf entsteht, während du spielst: Die App speichert dein Gesamtvermögen alle 5 Minuten, solange sie geöffnet ist.';
+    if (!enough) return;
+    const span = series.at(-1).t - series[0].t;
+    histChart.setData({
+      series: [{ name: 'Gesamtvermögen', color: tone === 'down' ? '--down' : '--up', points: series }],
+      xMode: 'time',
+      baseline: { v: ref.v, label: 'Beginn' },
+      fmtValue: (x) => fmtMoney(x),
+      fmtAxis: (x) => fmtMoney(x, { decimals: 0 }),
+      fmtTick: tickFmt(span),
+      fmtTime: (t) => `${fmtDateTime(t)} Uhr`,
+    });
+  }
+
+  // ---------- Positionen ----------
   const entries = Object.entries(g.positions)
     .sort((a, b) => (b[1].qty * (api.getQuote(b[0])?.price ?? 0)) - (a[1].qty * (api.getQuote(a[0])?.price ?? 0)));
   const posList = el('section', {},
@@ -56,15 +128,75 @@ export function render(root) {
         el('a', { class: 'btn btn-secondary', href: '#/suche' }, icon('search', { size: 18 }), 'Wert suchen'))),
   );
 
-  const sections = [el('h1', { class: 'page-title', text: 'Depot' }), summary, posList];
+  // ---------- Kennzahlen ----------
+  const kpiCard = el('section', { class: 'card' });
+  function renderKpis(v) {
+    const pts = allPoints(g, v);
+    const now = Date.now();
+    const nowV = pts.at(-1).v;
+    const chg = (key) => stats.changeSince(pts, nowV, stats.periodStart(key, now, g.createdAt));
+    const dd = stats.drawdown(pts);
+    const ps = stats.positionsSummary(Object.entries(g.positions).map(([sym, p]) => {
+      const q = api.getQuote(sym);
+      return { sym, name: p.name, type: p.type, cost: p.cost, value: q ? p.qty * q.price : null };
+    }));
+    const rs = stats.realizedStats(g.transactions);
+    const posText = (x) => (x
+      ? el('span', {}, el('strong', { text: displaySym(x.sym) }), ' ', el('span', { class: `tone-${toneOf(x.pnl, 0.005)}`, text: fmtPct(x.pnlPct) }))
+      : '–');
+    setKids(kpiCard,
+      el('h2', { class: 'card-title' }, labelInfo('Kennzahlen', 'kennzahlen')),
+      el('div', { class: 'stats kpi-grid' },
+        kpi('Heute', changeNode(chg('heute'))),
+        kpi('7 Tage', changeNode(chg('woche'))),
+        kpi('30 Tage', changeNode(chg('monat'))),
+        kpi(labelInfo('Höchststand', 'hoechststand'), dd.peak != null ? fmtMoney(dd.peak) : '–', dd.peakT ? `am ${fmtDate(dd.peakT)}` : ''),
+        kpi(labelInfo('Größter Rückgang', 'drawdown'), dd.maxDD > 0.00005 ? el('span', { class: 'tone-down', text: `−${fmtPct(dd.maxDD, { sign: false })}` }) : 'bisher keiner',
+          dd.maxDD > 0.00005 ? `${fmtMoney(dd.ddPeak, { decimals: 0 })} → ${fmtMoney(dd.ddLow, { decimals: 0 })}` : ''),
+        kpi('Abstand zum Hoch', dd.current > 0.00005 ? `−${fmtPct(dd.current, { sign: false })}` : 'auf dem Höchststand'),
+        kpi('Bester Wert', posText(ps.best), ps.best ? fmtMoney(ps.best.pnl, { sign: true }) : ''),
+        kpi('Schwächster Wert', posText(ps.worst), ps.worst ? fmtMoney(ps.worst.pnl, { sign: true }) : ''),
+        kpi('Im Plus', ps.count ? `${ps.winners} von ${ps.count}` : '–', ps.count ? `${fmtPct(ps.winners / ps.count, { sign: false, decimals: 0 })}${ps.losers ? ` · ${ps.losers} im Minus` : ''}` : 'noch keine Werte'),
+        kpi(labelInfo('Realisiert', 'realisiert'), changeNode({ abs: rs.realized }, { pct: false }), 'aus Verkäufen'),
+        kpi(labelInfo('Offen', 'realisiert'), changeNode({ abs: v.pnl }, { pct: false }), 'Buchgewinn im Depot'),
+        kpi(labelInfo('Trefferquote', 'trefferquote'), rs.sells ? fmtPct(rs.hitRate, { sign: false, decimals: 0 }) : '–',
+          rs.sells ? `${rs.wins} von ${rs.sells} Verkäufen mit Gewinn` : 'noch keine Verkäufe'),
+      ),
+      el('p', { class: 'muted small', text: 'Veränderungen, Höchststand und Rückgang berechnet die App aus deinem gespeicherten Verlauf.' }),
+    );
+  }
+
+  // ---------- Aufteilung nach Art ----------
+  const typeCard = el('section', { class: 'card' });
+  function renderTypeAlloc(v) {
+    const a = stats.allocationByType(g.positions, (s) => api.getQuote(s)?.price ?? null, v.cash);
+    setKids(typeCard,
+      el('h2', { class: 'card-title' }, labelInfo('Aufteilung nach Art', 'aufteilung')),
+      allocationBar([
+        { name: 'Aktien', value: a.stock, color: 'var(--series-1)' },
+        { name: 'ETFs', value: a.etf, color: 'var(--series-2)' },
+        { name: 'Krypto', value: a.crypto, color: 'var(--series-7)' },
+        { name: 'Bargeld', value: a.cash, color: 'var(--neutral-fill)' },
+      ]),
+    );
+  }
+
+  // ---------- Vergleich mit Indizes ----------
+  const cmp = comparisonCard(g);
+  disposers.push(cmp.destroy);
+
+  const sections = [
+    el('h1', { class: 'page-title', text: 'Depot' }),
+    summary,
+    histCard,
+    posList,
+    el('div', { class: 'pro-grid' }, kpiCard, el('div', { class: 'stack-col' }, typeCard, cmp.node)),
+  ];
 
   // ---------- Pro-Bereich ----------
   let allocCard = null;
-  let cmp = null;
   if (pro) {
     allocCard = el('section', { class: 'card' });
-    cmp = comparisonCard(g);
-    disposers.push(cmp.destroy);
     const orders = openOrders(g);
     const ordersCard = el('section', { class: 'card' },
       el('h2', { class: 'card-title' }, labelInfo('Offene Orders', 'order')),
@@ -77,12 +209,11 @@ export function render(root) {
       addKids(ordersCard, el('h3', { class: 'small-title', text: 'Nicht ausgeführt' }),
         el('ul', { class: 'plain-list' }, closed.map((o) => el('li', { class: 'muted small', text: `${displaySym(o.sym)}: ${o.error || 'Fehler'} (${fmtStamp(o.closedAt, { seconds: false })})` }))));
     }
-    sections.push(el('div', { class: 'pro-grid' }, allocCard, cmp.node), ordersCard, transactionsCard(g));
+    sections.push(el('div', { class: 'pro-grid' }, allocCard, ordersCard), transactionsCard(g));
   }
 
-  function renderAlloc() {
+  function renderAlloc(v) {
     if (!allocCard) return;
-    const v = valuation(g);
     const held = Object.entries(g.positions).map(([sym, p]) => ({ sym, p, value: p.qty * (api.getQuote(sym)?.price ?? p.cost / p.qty) }))
       .sort((a, b) => b.value - a.value);
     const named = held.slice(0, held.length > SLOT_COUNT ? SLOT_COUNT - 1 : SLOT_COUNT);
@@ -101,23 +232,36 @@ export function render(root) {
     const parts = named.map((h) => ({ name: displaySym(h.sym), sub: h.p.name, value: h.value, color: `var(--series-${g.colorSlots[h.sym]})` }));
     if (rest.length) parts.push({ name: 'Weitere', sub: `${rest.length} Werte`, value: rest.reduce((s, h) => s + h.value, 0), color: 'var(--series-7)' });
     parts.push({ name: 'Bargeld', sub: '', value: v.cash, color: 'var(--neutral-fill)' });
-    setKids(allocCard, 
-      el('h2', { class: 'card-title' }, labelInfo('Depot-Aufteilung', 'aufteilung')),
+    setKids(allocCard,
+      el('h2', { class: 'card-title' }, labelInfo('Aufteilung nach Werten', 'aufteilung')),
       held.length ? allocationBar(parts) : el('p', { class: 'muted', text: 'Noch alles in Bargeld. Sobald du kaufst, siehst du hier die Aufteilung.' }),
     );
   }
 
   addKids(root, ...sections);
-  renderSummary();
-  renderAlloc();
+
+  function renderAll() {
+    const v = valuation(g);
+    renderSummary(v);
+    renderHist(v);
+    renderKpis(v);
+    renderTypeAlloc(v);
+    renderAlloc(v);
+    cmp.update();
+  }
+  renderAll();
+
+  // Neue Kurse kommen (bei Krypto) mehrmals pro Sekunde – höchstens einmal pro Sekunde neu zeichnen
+  let pending = null;
+  const refresh = () => {
+    if (pending) return;
+    pending = setTimeout(() => { pending = null; renderAll(); }, 1000);
+  };
+  disposers.push(() => clearTimeout(pending));
 
   return {
-    onQuotes: () => {
-      renderSummary();
-      renderAlloc();
-      cmp?.update();
-    },
-    onHistory: () => cmp?.update(),
+    onQuotes: refresh,
+    onHistory: refresh,
     destroy: () => disposers.forEach((f) => f()),
   };
 }
@@ -138,66 +282,104 @@ function holdingRow(sym, p) {
   );
 }
 
+// Vergleich mit einem wählbaren Index (über den ETF, der ihn abbildet) oder Bitcoin.
 function comparisonCard(g) {
-  const host = el('div', { class: 'chart-host' });
+  let sel = BENCHMARKS.some((b) => b.sym === prefs.bench) ? prefs.bench : 'SPY';
+  const title = el('h2', { class: 'card-title' });
+  const chips = el('div', { class: 'chips chips-small bench-chips', role: 'group', 'aria-label': 'Vergleichen mit' });
+  for (const b of BENCHMARKS) {
+    const c = el('button', {
+      class: 'chip', type: 'button', 'aria-pressed': String(b.sym === sel), title: `${b.name} (${b.via})`,
+      onclick: () => {
+        sel = b.sym;
+        setPrefs({ bench: sel }, { silent: true });
+        chips.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === c)));
+        update();
+      },
+    }, b.name);
+    addKids(chips, c);
+  }
   const head = el('div', { class: 'cmp-head' });
+  const host = el('div', { class: 'chart-host' });
   const msg = el('p', { class: 'muted small' });
-  const node = el('section', { class: 'card' },
-    el('h2', { class: 'card-title' }, labelInfo('Du gegen den S&P 500', 'sp500')),
-    head, host, msg,
-  );
-  const chart = new LineChart(host, { height: 200, label: 'Performance im Vergleich zum S&P 500' });
-  function update() {
-    const start = g.spyStart?.price;
-    const pts = g.history.filter((p) => p.spy > 0 || p === g.history[0]);
-    const v = valuation(g);
-    const spyQ = api.getQuote('SPY');
-    const me = g.history.map((p) => ({ t: p.t, v: p.v / g.startCapital - 1 }));
-    const spy = start ? g.history.filter((p) => p.spy > 0).map((p) => ({ t: p.t, v: p.spy / start - 1 })) : [];
-    if (start) spy.unshift({ t: g.history[0].t, v: 0 });
-    const live = !v.missing.length && Object.keys(g.positions).every((s) => !api.getQuote(s)?.restored);
-    if (live) me.push({ t: Date.now(), v: v.total / g.startCapital - 1 });
-    if (start && spyQ && !spyQ.restored) spy.push({ t: Date.now(), v: spyQ.price / start - 1 });
-    const myPct = me.at(-1)?.v ?? 0;
-    const spyPct = spy.at(-1)?.v;
-    setKids(head, 
-      el('div', { class: 'legend' },
-        el('span', { class: 'lg' }, el('span', { class: 'line-key', style: { background: 'var(--series-1)' } }), 'Du ', el('strong', { class: `tone-${toneOf(myPct, 0.00005)}`, text: fmtPct(myPct) })),
-        el('span', { class: 'lg' }, el('span', { class: 'line-key', style: { background: 'var(--series-2)' } }), 'S&P 500 (SPY) ', el('strong', { class: `tone-${toneOf(spyPct, 0.00005)}`, text: spyPct == null ? '–' : fmtPct(spyPct) })),
-      ),
-    );
-    if (spyPct != null) {
-      const diff = (myPct - spyPct) * 100;
-      msg.textContent = Math.abs(diff) < 0.005
-        ? 'Du liegst gleichauf mit dem Markt.'
-        : `Du liegst ${Math.abs(diff).toFixed(2).replace('.', ',')} Prozentpunkte ${diff > 0 ? 'vor' : 'hinter'} dem S&P 500 – gemessen seit Spielstart (${fmtDate(g.createdAt)}).`;
-    } else {
-      msg.textContent = 'Der Vergleich startet, sobald ein SPY-Kurs geladen ist.';
+  const node = el('section', { class: 'card' }, title, chips, head, host, msg);
+  const chart = new LineChart(host, { height: 200, label: 'Deine Entwicklung im Vergleich' });
+
+  const startOf = (sym) => g.bench?.[sym] || (sym === 'SPY' && g.spyStart ? { ...g.spyStart, src: 'start' } : null);
+  const loading = new Set();
+  const errors = new Map();
+
+  // Startkurs zum Spielstart nachladen (1 Abruf bei Twelve Data), falls er noch fehlt
+  async function ensureStart(sym) {
+    if (startOf(sym) || loading.has(sym) || errors.has(sym)) return;
+    if (Date.now() - g.createdAt < 15 * 60e3 || !api.hasTwelve() || api.priceAtFailed(sym)) return; // kommt mit dem nächsten Kurs
+    loading.add(sym);
+    try {
+      setBenchStart(sym, await api.fetchPriceAt(sym, g.createdAt));
+    } catch (e) {
+      errors.set(sym, e);
+      if (e.code === 'limit' || e.code === 'network' || e.code === 'offline') setTimeout(() => errors.delete(sym), 60e3);
+    } finally {
+      loading.delete(sym);
+      if (sel === sym) update();
     }
-    const enough = me.length >= 2 && me.at(-1).t - me[0].t > 60e3;
-    host.hidden = !enough;
-    if (!enough) {
-      msg.textContent += ' Der Verlauf entsteht, während du spielst.';
+  }
+
+  function update() {
+    const b = BENCHMARKS.find((x) => x.sym === sel);
+    setKids(title, labelInfo(`Du gegen ${b.name}`, 'vergleich'));
+    ensureStart(sel);
+    const start = startOf(sel);
+    const q = api.getQuote(sel);
+    if ((!q || q.restored) && !api.isFetching(sel)) api.fetchQuote(sel, { priority: 15 }).catch(() => {});
+    const benchNow = q && !q.restored ? q.price : null;
+    const v = valuation(g);
+    const pts = allPoints(g, v);
+    if (!start || !benchNow || v.missing.length) {
+      host.hidden = true;
+      setKids(head);
+      msg.textContent = loading.has(sel)
+        ? `Lade den Kurs von ${b.name} zum Spielstart …`
+        : !start
+          ? `Der Vergleich mit ${b.dat} startet, sobald ein aktueller Kurs geladen ist${errors.has(sel) ? ` (${errors.get(sel).message})` : ''}.`
+          : `Aktueller Kurs von ${b.name} wird geladen …`;
       return;
     }
-    const span = me.at(-1).t - me[0].t;
-    const sameDay = berlinDayKey(me[0].t) === berlinDayKey(me.at(-1).t);
+    const c = stats.compareToBenchmark(pts, start, benchNow);
+    const fromGameStart = start.t - g.createdAt < 15 * 60e3;
+    const sinceText = fromGameStart ? `seit Spielstart (${fmtDate(g.createdAt)})` : `seit ${fmtDateTime(c.since)} Uhr – ab da zeichnet die App diesen Vergleich auf`;
+    setKids(head,
+      el('div', { class: 'legend' },
+        el('span', { class: 'lg' }, el('span', { class: 'line-key', style: { background: 'var(--series-1)' } }), 'Du ', el('strong', { class: `tone-${toneOf(c.myPct, 0.00005)}`, text: fmtPct(c.myPct) })),
+        el('span', { class: 'lg' }, el('span', { class: 'line-key', style: { background: 'var(--series-2)' } }), `${b.name} (${b.via}) `, el('strong', { class: `tone-${toneOf(c.benchPct, 0.00005)}`, text: fmtPct(c.benchPct) })),
+      ),
+    );
+    msg.textContent = Math.abs(c.diffPts) < 0.005
+      ? `Du liegst gleichauf mit ${b.dat} – gemessen ${sinceText}.`
+      : `Du liegst ${stats.fmtPts(c.diffPts)} Prozentpunkte ${c.diffPts > 0 ? 'vor' : 'hinter'} ${b.dat} – gemessen ${sinceText}.`;
+    const benchPts = g.history.map((p) => ({ t: p.t, price: p.b?.[sel] ?? (sel === 'SPY' ? p.spy : null) }));
+    const s = stats.benchmarkSeries(pts, start, benchPts, benchNow, Date.now());
+    const enough = s.me.length >= 3 && s.me.at(-1).t - s.me[0].t >= MIN_SPAN;
+    host.hidden = !enough;
+    if (!enough) {
+      msg.textContent += ' Der Chart erscheint, sobald etwas Verlauf aufgezeichnet ist (die App speichert alle 5 Minuten).';
+      return;
+    }
+    const span = s.me.at(-1).t - s.me[0].t;
     chart.setData({
       series: [
-        { name: 'Du', color: '--series-1', points: me },
-        ...(spy.length >= 2 ? [{ name: 'S&P 500', color: '--series-2', points: spy }] : []),
+        { name: 'Du', color: '--series-1', points: s.me },
+        ...(s.bench.length >= 2 ? [{ name: b.name, color: '--series-2', points: s.bench }] : []),
       ],
       xMode: 'time',
       baseline: { v: 0, label: 'Start' },
       fmtValue: (x) => fmtPct(x),
       fmtAxis: (x) => fmtPct(x, { decimals: 1 }),
-      fmtTick: (t) => (sameDay || span < 2 * 864e5 ? fmtClock(t, false) : fmtDate(t, { day: '2-digit', month: '2-digit' })),
+      fmtTick: tickFmt(span),
       fmtTime: (t) => `${fmtDateTime(t)} Uhr`,
       area: false,
     });
-    void pts;
   }
-  update();
   return { node, update, destroy: () => chart.destroy() };
 }
 
@@ -229,6 +411,13 @@ function transactionsCard(g) {
   );
 }
 
+function kpi(k, v, sub = '') {
+  return el('div', { class: 'stat' },
+    el('div', { class: 'k' }, k),
+    el('div', { class: 'v num' }, v ?? '–'),
+    sub ? el('div', { class: 'sub muted small', text: sub }) : null,
+  );
+}
 function stat(k, v) {
   return el('div', { class: 'stat' }, el('div', { class: 'k' }, k), el('div', { class: 'v num' }, v));
 }

@@ -29,8 +29,8 @@ function niceStep(span, count) {
   }
 */
 export class LineChart {
-  constructor(host, { height = 220, axes = true, interactive = true, onHover = null, label = 'Kursverlauf' } = {}) {
-    this.opts = { height, axes, interactive, onHover };
+  constructor(host, { height = 220, axes = true, interactive = true, onHover = null, onDraw = null, label = 'Kursverlauf' } = {}) {
+    this.opts = { height, axes, interactive, onHover, onDraw };
     this.wrap = el('div', { class: 'chart', style: { height: `${height}px` } });
     this.canvas = el('canvas', { class: 'chart-canvas', role: 'img', 'aria-label': label, tabindex: interactive ? '0' : null });
     this.tip = el('div', { class: 'chart-tip', hidden: true });
@@ -144,7 +144,7 @@ export class LineChart {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     this.geom = null;
-    if (!d || !d.series?.length || !d.series[0].points.length) return;
+    if (!d || !d.series?.length || !d.series[0].points.length) { this.opts.onDraw?.(null); return; }
 
     const col = {
       text2: cssVar(this.wrap, '--text-2', '#666'),
@@ -188,7 +188,7 @@ export class LineChart {
       ? pl + (n <= 1 ? pw / 2 : (i / (n - 1)) * pw)
       : pl + (x1 === x0 ? pw / 2 : ((p.t - x0) / (x1 - x0)) * pw));
     const yOf = (v) => pt + (1 - (v - min) / (max - min)) * ph;
-    this.geom = { pl, pw, pt, ph, x0, x1, n, xOf, yOf };
+    this.geom = { pl, pw, pt, ph, x0, x1, n, xOf, yOf, min, max, w, h, pts: pts0, xMode: d.xMode };
 
     // Gitter + Y-Achse (rechts)
     ctx.lineWidth = 1;
@@ -318,6 +318,7 @@ export class LineChart {
     } else {
       this.tip.hidden = true;
     }
+    this.opts.onDraw?.(this.geom);
   }
 
   renderTip(rows, p0, x, w) {
@@ -342,6 +343,46 @@ export class LineChart {
     if (left + tw > w - 4) left = x - tw - 12;
     this.tip.style.left = `${Math.max(4, left)}px`;
   }
+}
+
+// Umrechnung Zeit/Kurs ↔ Pixel für eine gezeichnete Chart-Geometrie (z. B. für Zeichenwerkzeuge).
+// Im Index-Modus (Lücken für Nächte/Wochenenden ausgeblendet) wird zwischen den Punkten interpoliert;
+// außerhalb der Daten wird mit dem mittleren Punktabstand weitergerechnet.
+export function chartScale(g) {
+  const { pl, pw, pt, ph, x0, x1, n, pts, min, max } = g;
+  const idxMode = g.xMode === 'index' && n > 1;
+  const avgDt = n > 1 ? (pts[n - 1].t - pts[0].t) / (n - 1) || 1 : 1;
+  const xOfIdx = (fi) => pl + (fi / (n - 1)) * pw;
+  function idxOfTime(t) {
+    if (t <= pts[0].t) return (t - pts[0].t) / avgDt;
+    if (t >= pts[n - 1].t) return n - 1 + (t - pts[n - 1].t) / avgDt;
+    let lo = 0;
+    let hi = n - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (pts[mid].t <= t) lo = mid;
+      else hi = mid;
+    }
+    const span = pts[hi].t - pts[lo].t;
+    return lo + (span > 0 ? (t - pts[lo].t) / span : 0);
+  }
+  function timeOfIdx(fi) {
+    if (fi <= 0) return pts[0].t + fi * avgDt;
+    if (fi >= n - 1) return pts[n - 1].t + (fi - (n - 1)) * avgDt;
+    const lo = Math.floor(fi);
+    return pts[lo].t + (fi - lo) * (pts[lo + 1].t - pts[lo].t);
+  }
+  return {
+    rect: { x: pl, y: pt, w: pw, h: ph },
+    xOfT: (t) => (idxMode ? xOfIdx(idxOfTime(t)) : pl + (x1 === x0 ? pw / 2 : ((t - x0) / (x1 - x0)) * pw)),
+    tOfX: (x) => (idxMode ? timeOfIdx(((x - pl) / pw) * (n - 1)) : x0 + ((x - pl) / pw) * (x1 - x0)),
+    yOfV: (v) => pt + (1 - (v - min) / (max - min)) * ph,
+    vOfY: (y) => min + (1 - (y - pt) / ph) * (max - min),
+    tMin: idxMode ? pts[0].t : x0,
+    tMax: idxMode ? pts[n - 1].t : x1,
+    vMin: min,
+    vMax: max,
+  };
 }
 
 function nearestByTime(pts, t) {

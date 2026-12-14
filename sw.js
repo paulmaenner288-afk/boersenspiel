@@ -1,7 +1,7 @@
 // Service Worker: speichert nur die App selbst (für den Start ohne Netz).
 // Kurse und andere API-Antworten werden NIE zwischengespeichert.
 
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 const CACHE = `boersenspiel-${VERSION}`;
 const SHELL = [
   './',
@@ -13,6 +13,12 @@ const SHELL = [
   'js/charts.js',
   'js/help.js',
   'js/market.js',
+  'js/stats.js',
+  'js/pricechart.js',
+  'js/drawings.js',
+  'js/views/watchlist.js',
+  'js/lexicon.js',
+  'js/views/lexicon.js',
   'js/store.js',
   'js/symbols.js',
   'js/trade.js',

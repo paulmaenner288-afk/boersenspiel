@@ -2,6 +2,7 @@
 
 import { el, icon, fmtMoney, fmtPrice, fmtPct, fmtStamp, fmtQty, fmtClock, toneOf, setKids, addKids } from './util.js';
 import { HELP } from './help.js';
+import { LEX_BY_ID, HELP_TO_LEX, HELP_RELATED, entryBody, catTitle } from './lexicon.js';
 import * as api from './api.js';
 import * as market from './market.js';
 import { typeLabel, isCrypto, cryptoCode, displaySym } from './symbols.js';
@@ -79,14 +80,45 @@ export function confirmDialog({ title, text, confirm = 'OK', cancel = 'Abbrechen
 }
 
 // ---------------- Info-Symbol ----------------
+// Erklärung im Fenster: Begriffe mit Lexikon-Eintrag zeigen den Eintrag (ausführlich ↔ „Einfach erklärt“),
+// App-eigene Erklärungen den Hilfetext mit Verweisen ins Lexikon. „Siehe auch“ wechselt im selben Fenster.
 export function showHelp(topic) {
-  const h = HELP[topic];
-  if (!h) return;
-  openSheet({
-    title: h.title,
-    className: 'sheet-small',
-    content: el('div', { class: 'stack help-text' }, ...h.body.map((p) => el('p', { text: p }))),
-  });
+  const first = HELP_TO_LEX[topic] ? { lex: HELP_TO_LEX[topic] } : LEX_BY_ID[topic] ? { lex: topic } : HELP[topic] ? { help: topic } : null;
+  if (!first) return;
+  const s = openSheet({ title: '', className: 'sheet-small sheet-lex' });
+  const back = [];
+  let cur = null;
+  function show(view, push = true) {
+    if (push && cur) back.push(cur);
+    cur = view;
+    const prev = back[back.length - 1];
+    const prevTitle = prev ? (prev.lex ? LEX_BY_ID[prev.lex].title : HELP[prev.help].title) : '';
+    const backBtn = prev ? el('button', {
+      class: 'link lex-back', type: 'button',
+      onclick: () => show(back.pop(), false),
+    }, icon('chevron', { size: 16, cls: 'flip' }), ` Zurück zu „${prevTitle}“`) : null;
+    if (view.lex) {
+      const e = LEX_BY_ID[view.lex];
+      s.setTitle(e.title);
+      setKids(s.body, el('div', { class: 'stack help-text' },
+        el('div', { class: 'lex-meta', text: `Lexikon · ${catTitle(e.cat)}` }),
+        entryBody(e, { onSee: (id) => show({ lex: id }) }),
+        el('div', { class: 'lex-foot' }, backBtn,
+          el('a', { class: 'link lex-open', href: `#/lexikon/${e.id}`, onclick: () => s.close() }, 'Im Lexikon öffnen ', icon('chevron', { size: 16 })))));
+    } else {
+      const h = HELP[view.help];
+      const rel = (HELP_RELATED[view.help] || []).map((id) => LEX_BY_ID[id]).filter(Boolean);
+      s.setTitle(h.title);
+      setKids(s.body, el('div', { class: 'stack help-text' },
+        ...h.body.map((p) => el('p', { text: p })),
+        rel.length ? el('div', { class: 'lex-see' }, el('span', { class: 'muted small', text: 'Mehr dazu im Lexikon: ' }),
+          ...rel.map((r) => el('button', { class: 'chip chip-link', type: 'button', onclick: () => show({ lex: r.id }) }, r.title))) : null,
+        el('div', { class: 'lex-foot' }, backBtn,
+          el('a', { class: 'link lex-open', href: '#/lexikon', onclick: () => s.close() }, 'Zum Lexikon ', icon('chevron', { size: 16 })))));
+    }
+    s.sheet.scrollTop = 0;
+  }
+  show(first);
 }
 
 export function infoBtn(topic) {

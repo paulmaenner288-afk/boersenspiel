@@ -6,6 +6,7 @@ import * as api from '../api.js';
 import * as market from '../market.js';
 import { openSheet, confirmDialog, toast, toggle, segmented, labelInfo, infoBtn, showHelp } from '../ui.js';
 import { HELP } from '../help.js';
+import { LEXICON, HELP_TO_LEX } from '../lexicon.js';
 
 export function render(root, { version }) {
   const g = game;
@@ -149,7 +150,7 @@ export function render(root, { version }) {
   const saveCard = el('section', { class: 'card' },
     el('h2', { class: 'card-title', text: 'Spielstand' }),
     el('p', { class: 'muted small', text: `Gestartet am ${fmtDate(g.createdAt)} mit ${fmtMoney(g.startCapital, { decimals: 0 })}. Der Spielstand wird automatisch auf diesem Gerät gespeichert.` }),
-    el('p', { class: 'muted small', text: 'Zum Übertragen zwischen MacBook und iPad: hier exportieren (z. B. per AirDrop), auf dem anderen Gerät importieren.' }),
+    el('p', { class: 'muted small', text: 'Zum Übertragen zwischen MacBook und iPad: hier exportieren (z. B. per AirDrop), auf dem anderen Gerät importieren. Der Export enthält Depot, Orders, Verlauf, Watchlist und deine Chart-Zeichnungen – aber keine API-Schlüssel.' }),
     el('div', { class: 'btn-grid' },
       canShare ? el('button', { class: 'btn btn-secondary', type: 'button', onclick: () => doExport(true) }, icon('share', { size: 18 }), 'Teilen (AirDrop …)') : null,
       el('button', { class: 'btn btn-secondary', type: 'button', onclick: () => doExport(false) }, icon('download', { size: 18 }), 'Als Datei sichern'),
@@ -198,8 +199,13 @@ export function render(root, { version }) {
 
   // Hilfe
   const helpCard = el('section', { class: 'card' },
-    el('h2', { class: 'card-title' }, icon('book', { size: 18 }), ' Kleines Börsen-Lexikon'),
-    el('div', { class: 'help-grid' }, Object.entries(HELP).map(([k, h]) => el('button', { class: 'help-link', type: 'button', onclick: () => showHelp(k) }, h.title))),
+    el('h2', { class: 'card-title' }, icon('book', { size: 18 }), ' Lexikon und Hilfe'),
+    el('a', { class: 'lex-teaser', href: '#/lexikon' },
+      el('span', { class: 'lex-teaser-text' }, el('strong', { text: 'Börsen-Lexikon öffnen' }),
+        el('span', { class: 'muted small', text: `${LEXICON.length} Begriffe von „Aktie“ bis „Volatilität“ – ausführlich oder einfach erklärt` })),
+      icon('chevron', { size: 18 })),
+    el('h3', { class: 'help-sub', text: 'So funktioniert die App' }),
+    el('div', { class: 'help-grid' }, Object.entries(HELP).filter(([k]) => !HELP_TO_LEX[k]).map(([k, h]) => el('button', { class: 'help-link', type: 'button', onclick: () => showHelp(k) }, h.title))),
   );
 
   // Info / Status

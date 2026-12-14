@@ -34,7 +34,7 @@ export function render(root, { done }) {
       el('ul', { class: 'ob-list' },
         el('li', {}, icon('trend'), el('span', { text: 'Echtzeitkurse direkt von der Börse (über Finnhub)' })),
         el('li', {}, icon('lock'), el('span', { text: 'Deine Schlüssel und dein Spielstand bleiben auf diesem Gerät' })),
-        el('li', {}, icon('book'), el('span', { text: 'Kurze Erklärungen überall, wo du das „i“ siehst' })),
+        el('li', {}, icon('book'), el('span', { text: 'Erklärungen überall, wo du das „i“ siehst – und ein Lexikon mit 80 Begriffen' })),
       ),
       el('button', { class: 'btn btn-primary btn-block', type: 'button', onclick: () => show('finnhub') }, 'Los geht’s'),
     );

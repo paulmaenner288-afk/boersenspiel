@@ -11,6 +11,16 @@ export const CRYPTO = [
 ];
 export const POPULAR_CRYPTO = ['BTC-USD', 'ETH-USD', 'SOL-USD', 'XRP-USD'];
 
+// Vergleichswerte fürs Depot: Indizes über den ETF, der sie abbildet (echte Kurse)
+export const BENCHMARKS = [
+  { sym: 'SPY', name: 'S&P 500', via: 'ETF SPY', dat: 'dem S&P 500' },
+  { sym: 'QQQ', name: 'Nasdaq-100', via: 'ETF QQQ', dat: 'dem Nasdaq-100' },
+  { sym: 'DIA', name: 'Dow Jones', via: 'ETF DIA', dat: 'dem Dow Jones' },
+  { sym: 'IWM', name: 'Russell 2000', via: 'ETF IWM', dat: 'dem Russell 2000' },
+  { sym: 'URTH', name: 'MSCI World', via: 'ETF URTH', dat: 'dem MSCI World' },
+  { sym: 'BTC-USD', name: 'Bitcoin', via: 'Coinbase', dat: 'Bitcoin' },
+];
+
 export function isCrypto(sym) {
   return /^[A-Z0-9]{2,10}-USD$/.test(String(sym || ''));
 }

@@ -5,6 +5,7 @@ import { game, prefs, setPrefs } from '../store.js';
 import { valuation } from '../trade.js';
 import { POPULAR, POPULAR_CRYPTO, info } from '../symbols.js';
 import { showTab } from './search.js';
+import { LEXICON } from '../lexicon.js';
 import { LineChart } from '../charts.js';
 import { quoteRow, positionRow, labelInfo, emptyState, marketPill, infoBtn } from '../ui.js';
 import * as api from '../api.js';
@@ -94,13 +95,14 @@ export function render(root) {
         el('a', { class: 'btn btn-secondary', href: '#/suche' }, icon('search', { size: 18 }), 'Wert suchen'))),
   );
 
-  // Watchlist (Pro)
-  const watch = prefs.pro
+  // Watchlist (Pro immer, sonst sobald etwas darauf steht)
+  const watch = prefs.pro || g.watchlist.length
     ? el('section', {},
-      el('div', { class: 'section-head' }, labelInfo('Watchlist', 'watchlist', 'h2')),
+      el('div', { class: 'section-head' }, labelInfo('Watchlist', 'watchlist', 'h2'),
+        el('a', { class: 'link', href: '#/watchlist' }, g.watchlist.length ? 'Charts' : 'Öffnen', icon('chevron', { size: 16 }))),
       g.watchlist.length
-        ? el('div', { class: 'list' }, g.watchlist.map((s) => quoteRow(info(s))))
-        : el('div', { class: 'list' }, emptyState('Noch leer', 'Tippe auf einer Detailseite auf den Stern, um einen Wert zu beobachten.')),
+        ? el('div', { class: 'list' }, g.watchlist.slice(0, 8).map((s) => quoteRow(info(s))))
+        : el('div', { class: 'list' }, emptyState('Noch leer', 'Füge auf der Watchlist-Seite Werte hinzu oder tippe auf einer Detailseite auf den Stern.')),
     )
     : null;
 
@@ -120,6 +122,11 @@ export function render(root) {
   addKids(root, el('div', { class: 'home-grid' },
     el('div', { class: 'col-main' }, hero, tip, depot),
     el('div', { class: 'col-side' }, watch, popular, crypto,
+      el('a', { class: 'card lex-teaser', href: '#/lexikon' },
+        el('span', { class: 'lex-teaser-icon', 'aria-hidden': 'true' }, icon('book', { size: 22 })),
+        el('span', { class: 'lex-teaser-text' }, el('strong', { text: 'Börsen-Lexikon' }),
+          el('span', { class: 'muted small', text: `${LEXICON.length} Begriffe – ausführlich oder einfach erklärt` })),
+        icon('chevron', { size: 18 })),
       el('p', { class: 'muted small source-note' }, 'Kurse: Finnhub (US-Börse in Echtzeit, Krypto von Coinbase). Alle Zeiten in deutscher Zeit. ', infoBtn('daten'))),
   ));
 

@@ -713,6 +713,35 @@ function tdParams(sym, r) {
   return p;
 }
 
+// Kurs zu einem früheren Zeitpunkt t (für den Depot-Vergleich ab Spielstart):
+// Schlusskurs der letzten Minute vor t; liegt t zu weit zurück, der letzte Tagesschlusskurs davor.
+const priceAtFail = new Set();
+export function priceAtFailed(sym) {
+  return priceAtFail.has(sym);
+}
+export async function fetchPriceAt(sym, t) {
+  const fmt = (ms) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+  const base = tdParams(sym, { interval: '1min', size: 1 });
+  base.order = 'desc';
+  const tries = [
+    // Minutenkerze, die spätestens bei t endet (end_date schließt den Zeitpunkt ein)
+    { ...base, interval: '1min', start_date: fmt(t - 5 * 864e5), end_date: fmt(t - 60e3), src: 'minute' },
+    // Tageskerzen vor dem Tag von t (end_date schließt den Tag aus)
+    { ...base, interval: '1day', end_date: fmt(t).slice(0, 10), src: 'tag' },
+  ];
+  for (const { src, ...params } of tries) {
+    try {
+      const d = await tdGet('/time_series', params, { priority: 8 });
+      const price = parseFloat(d.values?.[0]?.close);
+      if (price > 0) return { price, t, src };
+    } catch (e) {
+      if (e.code !== 'nodata' && e.code !== 'forbidden') throw e; // Limit/Netz: später erneut
+    }
+  }
+  priceAtFail.add(sym);
+  throw new ApiError('nodata', 'Für den Spielstart gibt es keinen Kurs dieses Vergleichswerts.', 'twelve');
+}
+
 export async function fetchHistory(sym, range, { force = false } = {}) {
   const r = rangeFor(sym, range);
   if (!r) throw new ApiError('nodata', 'Unbekannter Zeitraum.', 'twelve');

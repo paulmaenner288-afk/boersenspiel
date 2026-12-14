@@ -126,7 +126,20 @@ export const HELP = {
   },
   watchlist: {
     title: 'Watchlist',
-    body: ['Eine Merkliste für Werte, die du beobachten möchtest, ohne sie zu kaufen. Tippe auf den Stern bei einem Wert.'],
+    body: [
+      'Eine Merkliste für Werte, die du beobachten möchtest, ohne sie zu kaufen. Hinzufügen kannst du Werte oben auf der Watchlist-Seite oder mit dem Stern auf der Detailseite eines Wertes.',
+      'Links (bzw. oben) siehst du alle Werte mit Live-Kursen, rechts den großen Chart des gewählten Wertes. Darin kannst du mit den Zeichenwerkzeugen Linien, Trendlinien und Markierungen mit Notizen setzen.',
+    ],
+  },
+  zeichnen: {
+    title: 'Zeichenwerkzeuge',
+    body: [
+      'Linie: eine waagerechte Linie bei einem Kurs – z. B. eine Unterstützung (dort ist der Kurs schon öfter nach oben gedreht) oder ein Widerstand (dort ist er öfter nach unten gedreht). Unter dem Chart steht, wie weit der aktuelle Kurs entfernt ist.',
+      'Trend: eine schräge Linie zwischen zwei Punkten, z. B. entlang mehrerer Tiefpunkte in einem Aufwärtstrend. Tippe auf Start- und Endpunkt oder ziehe die Linie mit Maus oder Finger.',
+      'Markierung: ein Punkt mit Notiz, z. B. „Quartalszahlen“ oder „hier gekauft“.',
+      'Mit „Auswählen“ tippst du eine Zeichnung an: Dann kannst du sie verschieben, ihre Endpunkte ziehen, eine Notiz schreiben, die Farbe ändern oder sie löschen. Am Mac geht Löschen auch mit der Entf-Taste.',
+      'Die Zeichnungen gelten für alle Zeiträume (1T bis Gesamt) und werden pro Wert nur auf diesem Gerät gespeichert. Im Export des Spielstands sind sie enthalten.',
+    ],
   },
   bruch: {
     title: 'Bruchstücke',
@@ -148,6 +161,57 @@ export const HELP = {
       'Die Verlaufsdaten kommen von Twelve Data. Der letzte Punkt ist immer der aktuelle echte Kurs von Finnhub.',
       '„5J“ zeigt Wochenschlusskurse, „Gesamt“ den ganzen Verlauf seit dem Börsengang (bei mehr als 10 Jahren als Monatsschlusskurse – bei Apple z. B. zurück bis 1980).',
       'Lange Zeiträume ändern sich langsam und werden bis zu einen Tag lang auf dem Gerät gespeichert. So reicht das kostenlose Tageslimit von Twelve Data (800 Abrufe) locker aus.',
+    ],
+  },
+  verlauf: {
+    title: 'Verlauf deines Vermögens',
+    body: [
+      'Zeigt, wie sich dein Gesamtvermögen (Bargeld + Wert aller Positionen) im gewählten Zeitraum entwickelt hat.',
+      'Die App speichert den Wert alle 5 Minuten, solange sie geöffnet ist. Ältere Tage werden zusammengefasst (stündlich, nach 60 Tagen täglich), damit der Speicher reicht.',
+      'Die gestrichelte Linie zeigt den Wert zu Beginn des Zeitraums.',
+    ],
+  },
+  kennzahlen: {
+    title: 'Kennzahlen deines Depots',
+    body: [
+      'Heute, 7 Tage, 30 Tage: Wie viel dein Gesamtvermögen in diesem Zeitraum gewonnen oder verloren hat – in Dollar und Prozent.',
+      'Bester und schwächster Wert: die Positionen mit dem höchsten bzw. niedrigsten Gewinn in Prozent seit dem Kauf.',
+      '„Im Plus“: Wie viele deiner Positionen gerade Gewinn machen.',
+    ],
+  },
+  hoechststand: {
+    title: 'Höchststand',
+    body: ['Der höchste Wert, den dein Gesamtvermögen bisher erreicht hat (laut gespeichertem Verlauf).'],
+  },
+  drawdown: {
+    title: 'Größter Rückgang (Max. Drawdown)',
+    body: [
+      'Der größte Verlust vom jeweils höchsten Stand bis zum tiefsten Punkt danach – in Prozent.',
+      'Beispiel: Dein Depot steigt auf 11.000 $ und fällt danach auf 9.900 $. Das ist ein Rückgang von 10 %.',
+      'Profis nutzen diese Zahl, um das Risiko einer Strategie einzuschätzen: Wie tief ging es schlimmstenfalls bergab?',
+    ],
+  },
+  realisiert: {
+    title: 'Realisiert und offen',
+    body: [
+      'Realisiert: Gewinne und Verluste aus Verkäufen. Sie stehen fest, weil das Geld wieder auf deinem Bargeldkonto ist.',
+      'Offen (Buchgewinn): Gewinn oder Verlust der Werte, die du noch besitzt. Er ändert sich mit jedem Kurs und steht erst beim Verkauf fest.',
+    ],
+  },
+  trefferquote: {
+    title: 'Trefferquote',
+    body: [
+      'Der Anteil deiner Verkäufe, bei denen du mit Gewinn verkauft hast.',
+      'Eine hohe Trefferquote allein reicht nicht: Viele kleine Gewinne können von einem großen Verlust aufgefressen werden. Schau deshalb auch auf „Realisiert“.',
+    ],
+  },
+  vergleich: {
+    title: 'Vergleich mit einem Index',
+    body: [
+      'Zeigt, ob du mit deiner Auswahl besser oder schlechter warst, als wenn du dein Geld zum gleichen Zeitpunkt komplett in den Index gesteckt hättest.',
+      'Die Indizes werden über ETFs mit echten Kursen gemessen: S&P 500 (SPY), Nasdaq-100 (QQQ), Dow Jones (DIA), Russell 2000 (IWM, kleinere US-Firmen), MSCI World (URTH, Industrieländer weltweit). Bitcoin direkt über die Börse Coinbase.',
+      '„Prozentpunkte“ ist der Abstand zwischen zwei Prozentwerten: Du +5 %, Index +3 % → du liegst 2 Prozentpunkte vorn.',
+      'Gemessen wird ab Spielstart. Fehlt der Startkurs (z. B. bei älteren Spielständen ohne Twelve-Data-Schlüssel), startet der Vergleich, sobald die App den Wert zum ersten Mal aufzeichnet.',
     ],
   },
   smallcaps: {

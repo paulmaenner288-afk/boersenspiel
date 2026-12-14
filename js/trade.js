@@ -5,7 +5,7 @@ import { round2, floorTo, uid, emit, fmtMoney, fmtPrice, fmtQty } from './util.j
 import { game, saveGame, recordSnapshot } from './store.js';
 import * as api from './api.js';
 import * as market from './market.js';
-import { isCrypto, unitOf, displaySym } from './symbols.js';
+import { isCrypto, unitOf, displaySym, BENCHMARKS } from './symbols.js';
 
 export const QTY_DECIMALS = 6;
 export const CRYPTO_DECIMALS = 8; // Krypto bis auf 0,00000001 (bei Bitcoin = 1 Satoshi)
@@ -174,7 +174,15 @@ function snapshotNow(force = true) {
   // Nur mit echten, in dieser Sitzung abgerufenen Kursen (keine gespeicherten Altkurse)
   if (Object.keys(game.positions).some((s) => api.getQuote(s)?.restored)) return;
   const spy = api.getQuote('SPY');
-  recordSnapshot({ total: v.total, cash: v.cash, spy: spy && !spy.restored ? spy.price : null }, { force });
+  // Kurse der Vergleichswerte mitschreiben (nur frische, echte Kurse)
+  const b = {};
+  for (const { sym } of BENCHMARKS) {
+    const q = api.getQuote(sym);
+    if (q && !q.restored && Date.now() - Math.max(q.fetchedAt || 0, q.liveAt || 0) < 20 * 60e3) b[sym] = q.price;
+  }
+  // Startkurs „jetzt“ nur bei frischem Spiel oder ohne Twelve Data – sonst wird er exakt zum Spielstart nachgeladen.
+  const startOk = (sym) => Date.now() - game.createdAt < 15 * 60e3 || !api.hasTwelve() || api.priceAtFailed(sym);
+  recordSnapshot({ total: v.total, cash: v.cash, spy: spy && !spy.restored ? spy.price : null, b }, { force, startOk });
 }
 
 // ---------- Sofort-Order (Market) ----------

@@ -7,6 +7,12 @@ import { previewOrder, applyFill, feeFor, orderTriggered, maxBuyAmount, availabl
 import { DEFAULT_RULES, parseImport } from '../js/store.js';
 import { localSearch, isCrypto, info, displaySym, unitOf, normType, CRYPTO, ETF_CATEGORIES } from '../js/symbols.js';
 import { RateLimiter, normalizeQuote, parseTdTime, toMonthly, fhSymbol, rangeFor } from '../js/api.js';
+import * as stats from '../js/stats.js';
+import { normalizeGame } from '../js/store.js';
+import { BENCHMARKS } from '../js/symbols.js';
+import { chartScale } from '../js/charts.js';
+import { LEXICON, CATEGORIES, HELP_TO_LEX, HELP_RELATED, LEX_BY_ID, searchLexicon, fold } from '../js/lexicon.js';
+import { HELP } from '../js/help.js';
 
 const out = document.getElementById('out');
 let pass = 0;
@@ -175,7 +181,156 @@ try { parseImport('kein json'); } catch (e) { junk = e.message; }
 t('Import: kaputte Datei wird abgelehnt', !!junk, junk);
 
 // ---------- Abruf-Begrenzer ----------
+// ---------- Depot-Statistiken ----------
+{
+  const H = 36e5;
+  const T0 = Date.UTC(2026, 11, 1, 12);
+  const pts = [
+    { t: T0, v: 10000 }, { t: T0 + H, v: 11000 }, { t: T0 + 2 * H, v: 9900 },
+    { t: T0 + 3 * H, v: 10500 }, { t: T0 + 4 * H, v: 12000 }, { t: T0 + 5 * H, v: 11400 },
+  ];
+  const dd = stats.drawdown(pts);
+  t('Höchststand 12.000', dd.peak === 12000 && dd.peakT === T0 + 4 * H);
+  t('Max. Rückgang 10 % (11.000 → 9.900)', Math.abs(dd.maxDD - 0.1) < 1e-12 && dd.ddPeak === 11000 && dd.ddLow === 9900);
+  t('Abstand zum Hoch 5 %', Math.abs(dd.current - 0.05) < 1e-12);
+  t('Ohne Rückgang: 0', stats.drawdown([{ t: 1, v: 1 }, { t: 2, v: 2 }]).maxDD === 0);
+  const c = stats.changeSince(pts, 11400, T0 + 2.5 * H);
+  t('Veränderung seit Zeitpunkt nutzt letzten Wert davor', c.refV === 9900 && Math.abs(c.abs - 1500) < 1e-9 && Math.abs(c.pct - 1500 / 9900) < 1e-12);
+  t('Veränderung vor Spielbeginn → erster Wert', stats.changeSince(pts, 11400, T0 - H).refV === 10000);
+  t('valueAt exakt auf Punkt', stats.valueAt(pts, T0 + H).v === 11000);
+  // 0:00 Uhr deutscher Zeit (Winter UTC+1, Sommer UTC+2)
+  t('Mitternacht Berlin im Winter (23:30 Uhr)', stats.berlinMidnight(Date.parse('2026-12-14T22:30:00Z')) === Date.parse('2026-12-13T23:00:00Z'));
+  t('Mitternacht Berlin kurz nach 0 Uhr (00:30 Uhr)', stats.berlinMidnight(Date.parse('2026-12-14T23:30:00Z')) === Date.parse('2026-12-14T23:00:00Z'));
+  t('Mitternacht Berlin im Sommer', stats.berlinMidnight(Date.parse('2026-07-01T10:00:00Z')) === Date.parse('2026-06-30T22:00:00Z'));
+  t('Mitternacht Berlin am Umstellungstag', stats.berlinMidnight(Date.parse('2026-03-29T12:00:00Z')) === Date.parse('2026-03-28T23:00:00Z'));
+  t('Zeitraum nie vor Spielstart', stats.periodStart('jahr', T0 + 5 * H, T0) === T0 && stats.periodStart('start', T0 + 5 * H, T0) === T0);
+  t('Zeitraum Woche = 7 Tage', stats.periodStart('woche', T0 + 30 * 864e5, T0) === T0 + 23 * 864e5);
+
+  const ps = stats.positionsSummary([
+    { sym: 'AAPL', cost: 1000, value: 1100 }, { sym: 'TSLA', cost: 500, value: 400 },
+    { sym: 'KO', cost: 300, value: 300 }, { sym: 'X', cost: 100, value: null },
+  ]);
+  t('Bester Wert AAPL, schwächster TSLA', ps.best.sym === 'AAPL' && ps.worst.sym === 'TSLA' && Math.abs(ps.worst.pnlPct + 0.2) < 1e-12);
+  t('Im Plus 1 von 3 (ohne Kurs zählt nicht), 1 im Minus', ps.count === 3 && ps.winners === 1 && ps.losers === 1);
+  t('Nur eine Position → kein „schwächster Wert“', stats.positionsSummary([{ sym: 'A', cost: 1, value: 2 }]).worst === null);
+
+  const rs = stats.realizedStats([
+    { side: 'buy', pnl: null }, { side: 'sell', pnl: 50 }, { side: 'sell', pnl: -20 }, { side: 'sell', pnl: 0.001 }, { side: 'sell', pnl: 10 },
+  ]);
+  t('Realisiert 40,00 aus 4 Verkäufen', Math.abs(rs.realized - 40.001) < 1e-9 && rs.sells === 4);
+  t('Trefferquote 2 von 4 (±0 zählt nicht als Gewinn)', rs.wins === 2 && rs.losses === 1 && rs.hitRate === 0.5);
+  t('Keine Verkäufe → Trefferquote leer', stats.realizedStats([]).hitRate === null);
+
+  const al = stats.allocationByType({
+    AAPL: { qty: 2, cost: 300, type: 'stock' }, SPY: { qty: 1, cost: 500, type: 'etf' },
+    'BTC-USD': { qty: 0.01, cost: 400, type: 'crypto' }, NEU: { qty: 3, cost: 90, type: 'stock' },
+  }, (s) => ({ AAPL: 200, SPY: 600, 'BTC-USD': 50000 })[s] ?? null, 1234.5);
+  t('Aufteilung nach Art (ohne Kurs: Kaufwert)', al.stock === 490 && al.etf === 600 && Math.abs(al.crypto - 500) < 1e-9 && al.cash === 1234.5);
+
+  // Vergleich: Depot 10.000 → 10.500 (+5 %), Index 600 → 618 (+3 %) → 2 Prozentpunkte vorn
+  const cmpPts = [{ t: T0, v: 10000 }, { t: T0 + H, v: 10200 }, { t: T0 + 2 * H, v: 10500 }];
+  const cmp = stats.compareToBenchmark(cmpPts, { price: 600, t: T0 }, 618);
+  t('Vergleich: Du +5 %, Index +3 % → 2 Punkte vorn', Math.abs(cmp.myPct - 0.05) < 1e-12 && Math.abs(cmp.benchPct - 0.03) < 1e-12 && Math.abs(cmp.diffPts - 2) < 1e-9);
+  const late = stats.compareToBenchmark(cmpPts, { price: 600, t: T0 + H }, 594);
+  t('Vergleich ab späterem Start rechnet beide ab demselben Zeitpunkt', Math.abs(late.myPct - (10500 / 10200 - 1)) < 1e-12 && Math.abs(late.benchPct + 0.01) < 1e-12 && late.diffPts > 0);
+  t('Prozentpunkte deutsch', stats.fmtPts(-2.345) === '2,35' || stats.fmtPts(-2.345) === '2,34');
+  const ser = stats.benchmarkSeries(cmpPts, { price: 600, t: T0 }, [{ t: T0 + H, price: 606 }, { t: T0 + 2 * H, price: null }], 618, T0 + 3 * H);
+  t('Vergleichskurven starten beide bei 0 %', ser.me[0].v === 0 && ser.bench[0].v === 0 && ser.me.length === 3 && ser.bench.length === 3 && Math.abs(ser.bench[1].v - 0.01) < 1e-12);
+
+  // Spielstand: Vergleichskurse bleiben beim Speichern/Laden erhalten, Unsinn wird entfernt
+  const g = normalizeGame({
+    app: 'boersenspiel', version: 1, startCapital: 10000, cash: 10000, createdAt: T0, positions: {}, orders: [], transactions: [],
+    history: [{ t: T0, v: 10000, c: 10000, spy: 600, b: { SPY: 600, QQQ: 500, 'BTC-USD': 46000, bad: 'x', ZZZ: -1 } }, { t: T0 + H, v: 10010, c: 10000 }],
+    bench: { QQQ: { price: 500, t: T0, src: 'minute' }, DIA: { price: 0, t: T0 }, '<x>': { price: 1, t: 1 } },
+  });
+  t('Spielstand: Kurse der Vergleichswerte im Verlauf bleiben', g && g.history[0].b?.QQQ === 500 && g.history[0].b?.['BTC-USD'] === 46000 && !('bad' in g.history[0].b) && !('ZZZ' in g.history[0].b) && !('b' in g.history[1]));
+  t('Spielstand: Startkurse bleiben, ungültige fliegen raus', g && g.bench.QQQ?.price === 500 && !g.bench.DIA && Object.keys(g.bench).length === 1);
+  t('Älterer Spielstand ohne Vergleichsdaten lädt', !!normalizeGame({ app: 'boersenspiel', version: 1, startCapital: 10000, cash: 10000, createdAt: T0, positions: {}, orders: [], transactions: [], history: [{ t: T0, v: 10000 }] })?.bench);
+  t('6 Vergleichswerte inkl. MSCI World und Bitcoin', BENCHMARKS.length === 6 && BENCHMARKS.some((b) => b.sym === 'URTH') && BENCHMARKS.some((b) => b.sym === 'BTC-USD'));
+}
+
+// ---------- Zeichnungen (Watchlist) ----------
+{
+  const T0 = Date.UTC(2026, 0, 5, 21);
+  const g = normalizeGame({
+    app: 'boersenspiel', version: 1, startCapital: 10000, cash: 10000, createdAt: T0, positions: {}, orders: [], transactions: [], history: [{ t: T0, v: 10000 }],
+    drawings: {
+      AAPL: [
+        { id: 'a', kind: 'h', p: 245.5, note: 'Unterstützung', color: 'orange' },
+        { id: 'b', kind: 'trend', a: { t: T0, p: 230 }, b: { t: T0 + 864e5, p: 250 }, color: 'pink' },
+        { id: 'c', kind: 'mark', t: T0, p: 240, note: 'x'.repeat(300) },
+        { kind: 'h', p: -5 }, { kind: 'trend', a: { t: 'x', p: 1 }, b: { t: 1, p: 1 } }, { kind: 'kreis', p: 1 }, null,
+      ],
+      'bad sym': [{ kind: 'h', p: 1 }],
+      MSFT: [],
+    },
+  });
+  const d = g?.drawings;
+  t('Zeichnungen: gültige bleiben, ungültige fliegen raus', d && d.AAPL.length === 3 && !d['bad sym'] && !d.MSFT);
+  t('Zeichnungen: unbekannte Farbe → Blau, Notiz gekürzt', d && d.AAPL[1].color === 'blau' && d.AAPL[0].color === 'orange' && d.AAPL[2].note.length === 120);
+  t('Älterer Spielstand ohne Zeichnungen lädt', !!normalizeGame({ app: 'boersenspiel', version: 1, startCapital: 1, cash: 1, history: [] })?.drawings);
+
+  // Umrechnung Zeit/Kurs ↔ Pixel (Index-Modus mit Lücke, z. B. Wochenende)
+  const pts = [{ t: 0, v: 10 }, { t: 100, v: 20 }, { t: 1000, v: 15 }];
+  const sc = chartScale({ pl: 0, pw: 200, pt: 0, ph: 100, x0: 0, x1: 1000, n: 3, pts, min: 10, max: 20, xMode: 'index' });
+  t('Chart-Skala: Zeit → x im Index-Modus (Lücke ausgeblendet)', sc.xOfT(100) === 100 && sc.xOfT(550) === 150 && sc.xOfT(1000) === 200);
+  t('Chart-Skala: x → Zeit und zurück', Math.abs(sc.tOfX(sc.xOfT(730)) - 730) < 1e-9 && Math.abs(sc.tOfX(50) - 50) < 1e-9);
+  t('Chart-Skala: außerhalb der Daten wird weitergerechnet', sc.xOfT(-500) < 0 && sc.xOfT(1500) > 200);
+  t('Chart-Skala: Kurs ↔ y', sc.yOfV(20) === 0 && sc.yOfV(10) === 100 && Math.abs(sc.vOfY(25) - 17.5) < 1e-12);
+  const scT = chartScale({ pl: 10, pw: 100, pt: 0, ph: 100, x0: 0, x1: 1000, n: 2, pts, min: 0, max: 1, xMode: 'time' });
+  t('Chart-Skala: Zeit-Modus linear', scT.xOfT(500) === 60 && scT.tOfX(60) === 500);
+}
+
+// ---------- Lexikon ----------
+{
+  const ids = LEXICON.map((e) => e.id);
+  t(`Lexikon: 60–80 Begriffe (${LEXICON.length})`, LEXICON.length >= 60 && LEXICON.length <= 80);
+  t('Lexikon: IDs eindeutig', new Set(ids).size === ids.length);
+  const catIds = CATEGORIES.map((c) => c.id);
+  t('Lexikon: 7 Kategorien, jede mit mindestens 8 Begriffen', CATEGORIES.length === 7 && catIds.every((c) => LEXICON.filter((e) => e.cat === c).length >= 8),
+    catIds.map((c) => `${c} ${LEXICON.filter((e) => e.cat === c).length}`).join(', '));
+  const bad = LEXICON.filter((e) => !catIds.includes(e.cat) || !e.title || !e.text?.length || !e.ex || !e.easy?.length
+    || e.text.some((p) => p.length < 40) || e.easy.some((p) => p.length < 20));
+  t('Lexikon: jeder Eintrag hat Kategorie, ausführlichen Text, Beispiel und einfache Erklärung', !bad.length, bad.map((e) => e.id).join(', '));
+  const longEasy = LEXICON.filter((e) => e.easy.join(' ').length >= e.text.join(' ').length);
+  t('Lexikon: „Einfach erklärt“ ist kürzer als die ausführliche Fassung', !longEasy.length, longEasy.map((e) => e.id).join(', '));
+  const badSee = LEXICON.flatMap((e) => (e.see || []).filter((s) => !LEX_BY_ID[s] || s === e.id).map((s) => `${e.id}→${s}`));
+  t('Lexikon: alle „Siehe auch“-Verweise gibt es', !badSee.length, badSee.join(', '));
+  const badMap = Object.entries(HELP_TO_LEX).filter(([k, v]) => !HELP[k] || !LEX_BY_ID[v]).map(([k]) => k);
+  t('Lexikon: jeder „i“-Knopf mit Lexikon-Bezug zeigt auf einen Eintrag', !badMap.length, badMap.join(', '));
+  const badRel = Object.entries(HELP_RELATED).filter(([k, v]) => !HELP[k] || HELP_TO_LEX[k] || v.some((id) => !LEX_BY_ID[id])).map(([k]) => k);
+  t('Lexikon: Verweise aus der App-Hilfe gültig', !badRel.length, badRel.join(', '));
+  const top = (q) => searchLexicon(q)[0]?.id;
+  t('Lexikon-Suche: „Volatilität“ → Volatilität', top('Volatilität') === 'volatilitaet', top('Volatilität'));
+  t('Lexikon-Suche: ohne Umlaut („volatilitat“) und mit ae', top('volatilitat') === 'volatilitaet' && top('Volatilitaet') === 'volatilitaet');
+  t('Lexikon-Suche: „KGV“ → KGV', top('KGV') === 'kgv', top('KGV'));
+  t('Lexikon-Suche: „etf“ → ETF zuerst', top('etf') === 'etf', top('etf'));
+  t('Lexikon-Suche: „stop“ → Stop-Loss zuerst', top('stop') === 'stop-loss', top('stop'));
+  t('Lexikon-Suche: Synonym „Hausse“ → Bullen- und Bärenmarkt', top('Hausse') === 'bulle-baer', top('Hausse'));
+  t('Lexikon-Suche: „S&P 500“ und „sp500“', top('S&P 500') === 'sp500' && top('sp500') === 'sp500', `${top('S&P 500')} / ${top('sp500')}`);
+  t('Lexikon-Suche: zwei Wörter („gleitender durchschnitt“)', top('gleitender durchschnitt') === 'gleitender-durchschnitt');
+  t('Lexikon-Suche: leer → alle, Unsinn → keine', searchLexicon('  ').length === LEXICON.length && searchLexicon('xyzqq').length === 0);
+  t('Lexikon: fold() vereinheitlicht Schreibweisen', fold('Größe & Ärger') === 'groesse & aerger');
+}
+
 (async () => {
+  // Spielstand mit Zeichnungen muss beim Start fehlerfrei laden (Modul frisch importieren)
+  {
+    const KEY = 'boersenspiel.game';
+    const before = localStorage.getItem(KEY);
+    let err = null;
+    try {
+      localStorage.setItem(KEY, JSON.stringify({ app: 'boersenspiel', version: 1, startCapital: 10000, cash: 10000, createdAt: Date.now(), positions: {}, orders: [], transactions: [], history: [{ t: Date.now(), v: 10000 }], drawings: { AAPL: [{ id: 'z', kind: 'h', p: 100, color: 'lila' }] }, bench: { SPY: { price: 600, t: Date.now() } } }));
+      const fresh = await import(`../js/store.js?frisch=${Date.now()}`);
+      if (fresh.game?.drawings?.AAPL?.[0]?.color !== 'lila') err = 'nicht geladen';
+    } catch (e) {
+      err = e.message;
+    } finally {
+      if (before == null) localStorage.removeItem(KEY);
+      else localStorage.setItem(KEY, before);
+    }
+    t('Start mit gespeicherten Zeichnungen und Vergleichswerten ohne Fehler', !err, err || '');
+  }
   const lim = new RateLimiter(100, 3);
   const started = [];
   const t0 = performance.now();
