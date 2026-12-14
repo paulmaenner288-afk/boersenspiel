@@ -1,2 +1,24 @@
-# boersenspiel
-Börsenspiel – Börsensimulation mit Spielgeld und echten US-Kursen
+# Börsenspiel
+
+Eine Börsensimulation mit Spielgeld: Du kaufst und verkaufst echte US-Aktien und US-ETFs zu den echten, aktuellen Börsenkursen. Echtes Geld ist nie im Spiel.
+
+Die App läuft im Browser und lässt sich auf dem Mac (Safari → „Zum Dock hinzufügen“) und auf dem iPad (Safari → Teilen → „Zum Home-Bildschirm“) wie eine eigene App installieren.
+
+## Daten
+
+- **Kurse:** [Finnhub](https://finnhub.io) (Echtzeit, US-Börse, kostenloser Schlüssel). Jeder Kurs zeigt seine Uhrzeit. Wenn kein aktueller Kurs da ist, zeigt die App das an und erfindet keinen Kurs.
+- **Kursverläufe/Charts (optional):** [Twelve Data](https://twelvedata.com) (kostenloser Schlüssel).
+
+## API-Schlüssel
+
+Die Schlüssel stehen **nicht** im Code und nicht in diesem Repository. Die App fragt beim ersten Start danach und speichert sie nur lokal im Browser des jeweiligen Geräts. Auch der Spielstand-Export enthält keine Schlüssel.
+
+## Spielstand
+
+Der Spielstand wird automatisch auf dem Gerät gespeichert. Unter **Einstellungen → Spielstand** kannst du ihn als Datei sichern und auf einem anderen Gerät importieren, z. B. per AirDrop vom MacBook zum iPad.
+
+## Technik
+
+Reines HTML/CSS/JavaScript ohne Build-Schritt, veröffentlicht über GitHub Pages. Ein Service Worker sorgt dafür, dass die App auch ohne Netz startet. Kurse werden nie zwischengespeichert, sondern immer live geladen. Logik-Tests: `tests/index.html`.
+
+Nur ein Spiel – keine Anlageberatung.

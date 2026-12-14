@@ -1,0 +1,316 @@
+// Wiederverwendbare Oberflächen-Bausteine: Fenster (Sheets), Hinweise, Info-Symbole, Kurszeilen.
+
+import { el, icon, fmtMoney, fmtPrice, fmtPct, fmtStamp, fmtQty, toneOf, setKids, addKids } from './util.js';
+import { HELP } from './help.js';
+import * as api from './api.js';
+import * as market from './market.js';
+import { typeLabel } from './symbols.js';
+
+// ---------------- Sheets / Dialoge ----------------
+let openCount = 0;
+export function openSheet({ title, content, onClose, className = '' } = {}) {
+  const prevFocus = document.activeElement;
+  const titleId = `sheet-title-${Math.random().toString(36).slice(2, 8)}`;
+  const body = el('div', { class: 'sheet-body' });
+  const titleEl = el('h2', { class: 'sheet-title', id: titleId, text: title || '' });
+  const closeBtn = el('button', { class: 'icon-btn sheet-close', type: 'button', 'aria-label': 'Schließen' }, icon('close', { size: 20 }));
+  const sheet = el('div', { class: `sheet ${className}`, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId },
+    el('div', { class: 'sheet-grip', 'aria-hidden': 'true' }),
+    el('div', { class: 'sheet-head' }, titleEl, closeBtn),
+    body,
+  );
+  const backdrop = el('div', { class: 'sheet-backdrop' }, sheet);
+  if (content) addKids(body, content);
+  let closed = false;
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+    if (e.key === 'Tab') trapFocus(e, sheet);
+  };
+  function close() {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener('keydown', onKey);
+    backdrop.classList.add('closing');
+    setTimeout(() => backdrop.remove(), 160);
+    openCount = Math.max(0, openCount - 1);
+    if (!openCount) document.documentElement.classList.remove('modal-open');
+    onClose?.();
+    if (prevFocus && prevFocus.focus) prevFocus.focus({ preventScroll: true });
+  }
+  closeBtn.addEventListener('click', close);
+  backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+  document.addEventListener('keydown', onKey);
+  addKids(document.body, backdrop);
+  openCount++;
+  document.documentElement.classList.add('modal-open');
+  requestAnimationFrame(() => {
+    const first = sheet.querySelector('[autofocus]') || closeBtn;
+    first.focus({ preventScroll: true });
+  });
+  return { close, body, sheet, setTitle: (t) => { titleEl.textContent = t; } };
+}
+
+function trapFocus(e, root) {
+  const f = [...root.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+    .filter((n) => !n.disabled && n.offsetParent !== null);
+  if (!f.length) return;
+  const first = f[0];
+  const last = f[f.length - 1];
+  if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+}
+
+export function confirmDialog({ title, text, confirm = 'OK', cancel = 'Abbrechen', danger = false, extra = null }) {
+  return new Promise((resolve) => {
+    let result = false;
+    const content = el('div', { class: 'stack' },
+      ...(Array.isArray(text) ? text : [text]).map((t) => el('p', { class: 'muted', text: t })),
+      extra,
+      el('div', { class: 'btn-row' },
+        el('button', { class: 'btn btn-secondary', type: 'button', onclick: () => s.close() }, cancel),
+        el('button', {
+          class: `btn ${danger ? 'btn-danger' : 'btn-primary'}`, type: 'button',
+          onclick: () => { result = true; s.close(); },
+        }, confirm),
+      ),
+    );
+    const s = openSheet({ title, content, className: 'sheet-small', onClose: () => resolve(result) });
+  });
+}
+
+// ---------------- Info-Symbol ----------------
+export function showHelp(topic) {
+  const h = HELP[topic];
+  if (!h) return;
+  openSheet({
+    title: h.title,
+    className: 'sheet-small',
+    content: el('div', { class: 'stack help-text' }, ...h.body.map((p) => el('p', { text: p }))),
+  });
+}
+
+export function infoBtn(topic) {
+  const h = HELP[topic];
+  return el('button', {
+    class: 'info-btn', type: 'button', 'aria-label': `Erklärung: ${h?.title || topic}`,
+    onclick: (e) => { e.preventDefault(); e.stopPropagation(); showHelp(topic); },
+  }, 'i');
+}
+
+export function labelInfo(text, topic, tag = 'span', cls = '') {
+  return el(tag, { class: `with-info ${cls}` }, el('span', { text }), infoBtn(topic));
+}
+
+// ---------------- Toasts ----------------
+export function toast(text, tone = 'info', ms = 4500) {
+  let root = document.getElementById('toasts');
+  if (!root) {
+    root = el('div', { id: 'toasts', class: 'toasts', 'aria-live': 'polite' });
+    addKids(document.body, root);
+  }
+  const ic = tone === 'success' ? 'check' : tone === 'error' ? 'alert' : 'bolt';
+  const t = el('div', { class: `toast toast-${tone}`, role: tone === 'error' ? 'alert' : 'status' }, icon(ic, { size: 18 }), el('span', { text }));
+  addKids(root, t);
+  setTimeout(() => {
+    t.classList.add('out');
+    setTimeout(() => t.remove(), 250);
+  }, ms);
+}
+
+// ---------------- Börsenstatus ----------------
+export function marketPill({ long = false } = {}) {
+  const node = el('div', { class: 'mkt', role: 'status' });
+  node.dataset.mkt = long ? 'long' : 'short';
+  updateMarketPill(node);
+  return node;
+}
+
+export function updateMarketPill(node) {
+  const s = market.statusInfo();
+  node.className = `mkt mkt-${s.tone}`;
+  const long = node.dataset.mkt === 'long';
+  setKids(node, 
+    el('span', { class: 'dot', 'aria-hidden': 'true' }),
+    el('span', { class: 'mkt-label', text: long ? s.label : s.short }),
+    s.detail ? el('span', { class: 'mkt-detail', text: s.detail }) : null,
+  );
+  node.title = `US-Börse: ${s.label}${s.detail ? ` – ${s.detail}` : ''} (deutsche Zeit)`;
+}
+
+export function updateAllMarketPills() {
+  document.querySelectorAll('[data-mkt]').forEach(updateMarketPill);
+}
+
+// ---------------- Kursanzeigen (werden live aktualisiert) ----------------
+// Elemente mit data-q (Symbol) und data-k (Art) werden bei neuen Kursen automatisch aktualisiert.
+export function qNode(tag, sym, kind, extra = {}) {
+  const n = el(tag, { ...extra, dataset: { q: sym, k: kind, ...(extra.dataset || {}) } });
+  renderQNode(n);
+  return n;
+}
+
+export function updateQuoteNodes(syms) {
+  for (const sym of syms) {
+    document.querySelectorAll(`[data-q="${CSS.escape(sym)}"]`).forEach(renderQNode);
+  }
+}
+
+function renderQNode(n) {
+  const sym = n.dataset.q;
+  const k = n.dataset.k;
+  const q = api.getQuote(sym);
+  const err = api.quoteError(sym);
+  switch (k) {
+    case 'price': {
+      n.textContent = q ? fmtPrice(q.price) : err ? 'Kein Kurs' : '…';
+      n.classList.toggle('muted', !q);
+      if (q && n.dataset.last && +n.dataset.last !== q.price) {
+        n.classList.remove('tick-up', 'tick-down');
+        void n.offsetWidth;
+        n.classList.add(q.price > +n.dataset.last ? 'tick-up' : 'tick-down');
+      }
+      if (q) n.dataset.last = String(q.price);
+      break;
+    }
+    case 'chg': {
+      const c = api.changeOf(q);
+      const tone = c ? toneOf(c.abs) : 'flat';
+      n.className = `chg chg-${tone}`;
+      n.textContent = c ? `${tone === 'up' ? '▲' : tone === 'down' ? '▼' : ''} ${fmtPct(c.pct)}`.trim() : '–';
+      n.setAttribute('aria-label', c ? `Heute ${fmtPct(c.pct)}` : 'Keine Tagesveränderung');
+      break;
+    }
+    case 'chgabs': {
+      const c = api.changeOf(q);
+      const tone = c ? toneOf(c.abs) : 'flat';
+      n.className = `chg-line tone-${tone}`;
+      n.textContent = c ? `${tone === 'up' ? '▲' : tone === 'down' ? '▼' : ''} ${fmtPrice(c.abs, { sign: true })} (${fmtPct(c.pct)}) heute` : '';
+      break;
+    }
+    case 'stamp': {
+      setKids(n, ...stampParts(q, err));
+      break;
+    }
+    case 'posval': {
+      const qty = +n.dataset.qty;
+      n.textContent = q ? fmtMoney(qty * q.price) : '–';
+      break;
+    }
+    case 'pospnl': {
+      const qty = +n.dataset.qty;
+      const cost = +n.dataset.cost;
+      if (!q) { n.textContent = '–'; n.className = 'chg chg-flat'; break; }
+      const pnl = qty * q.price - cost;
+      const pct = cost > 0 ? pnl / cost : 0;
+      const tone = toneOf(pnl, 0.005);
+      n.className = `chg chg-${tone}`;
+      n.textContent = `${tone === 'up' ? '▲' : tone === 'down' ? '▼' : ''} ${fmtPct(pct)}`.trim();
+      n.setAttribute('aria-label', `Gewinn/Verlust ${fmtPct(pct)}`);
+      break;
+    }
+    case 'pospnlabs': {
+      const qty = +n.dataset.qty;
+      const cost = +n.dataset.cost;
+      if (!q) { n.textContent = '–'; break; }
+      const pnl = qty * q.price - cost;
+      n.className = `num tone-${toneOf(pnl, 0.005)}`;
+      n.textContent = fmtMoney(pnl, { sign: true });
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+export function stampParts(q, err) {
+  if (!q) {
+    if (err) return [el('span', { class: 'stamp-err', text: err.code === 'nodata' ? 'Kein Kurs verfügbar' : 'Kurs nicht abrufbar' })];
+    return [el('span', { text: 'Kurs wird geladen …' })];
+  }
+  const isLive = q.source === 'live' && Date.now() - (q.liveAt || 0) < 90e3;
+  const parts = [];
+  if (isLive) parts.push(el('span', { class: 'live-dot', 'aria-hidden': 'true' }), el('span', { class: 'live-txt', text: 'Live' }), ' · ');
+  parts.push(el('span', { text: `${isLive ? '' : 'Stand '}${fmtStamp(q.t)}` }));
+  if (q.restored) parts.push(el('span', { class: 'muted', text: ' (gespeichert)' }));
+  return parts;
+}
+
+// ---------------- Logos / Avatare ----------------
+export function avatar(sym, type) {
+  const prof = api.getProfile(sym);
+  const box = el('div', { class: `avatar ${type === 'etf' ? 'avatar-etf' : ''}`, 'aria-hidden': 'true' });
+  const letters = el('span', { text: sym.replace(/[^A-Z0-9]/g, '').slice(0, 4) });
+  if (prof?.logo) {
+    const img = el('img', { src: prof.logo, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' });
+    img.addEventListener('error', () => img.replaceWith(letters));
+    addKids(box, img);
+  } else {
+    addKids(box, letters);
+  }
+  return box;
+}
+
+export function typeBadge(type) {
+  return el('span', { class: `badge ${type === 'etf' ? 'badge-etf' : ''}`, text: typeLabel(type) });
+}
+
+// Zeile für einen Wert in Listen (Kurs + Tagesveränderung + Stand)
+export function quoteRow({ sym, name, type }) {
+  return el('a', { class: 'row', href: `#/aktie/${encodeURIComponent(sym)}`, dataset: { watch: sym } },
+    avatar(sym, type),
+    el('div', { class: 'row-main' },
+      el('div', { class: 'row-title', text: name }),
+      el('div', { class: 'row-sub' }, el('span', { class: 'sym', text: sym }), type === 'etf' ? typeBadge('etf') : null),
+    ),
+    el('div', { class: 'row-end' },
+      qNode('div', sym, 'price', { class: 'price num' }),
+      qNode('div', sym, 'chg'),
+      qNode('div', sym, 'stamp', { class: 'stamp' }),
+    ),
+  );
+}
+
+// Zeile für eine Position im Depot
+export function positionRow(sym, p) {
+  return el('a', { class: 'row', href: `#/aktie/${encodeURIComponent(sym)}`, dataset: { watch: sym } },
+    avatar(sym, p.type),
+    el('div', { class: 'row-main' },
+      el('div', { class: 'row-title', text: p.name }),
+      el('div', { class: 'row-sub' }, el('span', { class: 'sym', text: sym }), el('span', { text: ` · ${fmtQty(p.qty)} Stk.` })),
+    ),
+    el('div', { class: 'row-end' },
+      qNode('div', sym, 'posval', { class: 'price num', dataset: { qty: p.qty } }),
+      qNode('div', sym, 'pospnl', { dataset: { qty: p.qty, cost: p.cost } }),
+      qNode('div', sym, 'stamp', { class: 'stamp' }),
+    ),
+  );
+}
+
+export function emptyState(title, text, action) {
+  return el('div', { class: 'empty' },
+    el('div', { class: 'empty-title', text: title }),
+    text ? el('p', { class: 'muted', text }) : null,
+    action || null,
+  );
+}
+
+export function segmented(options, value, onChange, { label } = {}) {
+  const wrap = el('div', { class: 'seg-ctl', role: 'group', 'aria-label': label || '' });
+  for (const o of options) {
+    const b = el('button', {
+      type: 'button', 'aria-pressed': String(o.value === value),
+      onclick: () => {
+        wrap.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', 'false'));
+        b.setAttribute('aria-pressed', 'true');
+        onChange(o.value);
+      },
+    }, o.label);
+    addKids(wrap, b);
+  }
+  return wrap;
+}
+
+export function toggle({ checked, onChange, label }) {
+  const input = el('input', { type: 'checkbox', role: 'switch', checked, 'aria-label': label, onchange: (e) => onChange(e.target.checked) });
+  return el('label', { class: 'switch' }, input, el('span', { class: 'switch-ui', 'aria-hidden': 'true' }));
+}

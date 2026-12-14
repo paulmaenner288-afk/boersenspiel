@@ -1,0 +1,260 @@
+// Einstieg: Navigation, Aktualisierungs-Schleife (Limits!), Statusmeldungen, Service Worker.
+
+import { el, icon, on, setKids } from './util.js';
+import * as api from './api.js';
+import * as market from './market.js';
+import { game, prefs, setPrefs, hasGame } from './store.js';
+import * as trade from './trade.js';
+import { updateQuoteNodes, updateAllMarketPills, toast, marketPill } from './ui.js';
+import * as home from './views/home.js';
+import * as search from './views/search.js';
+import * as stock from './views/stock.js';
+import * as depot from './views/depot.js';
+import * as settings from './views/settings.js';
+import * as onboarding from './views/onboarding.js';
+
+export const APP_VERSION = '1.0.0';
+
+const ROUTES = [
+  { re: /^#?\/?$/, name: 'home', view: home, nav: 'home' },
+  { re: /^#\/suche$/, name: 'search', view: search, nav: 'search' },
+  { re: /^#\/depot$/, name: 'depot', view: depot, nav: 'depot' },
+  { re: /^#\/einstellungen$/, name: 'settings', view: settings, nav: 'settings' },
+  { re: /^#\/aktie\/([^/]+)$/, name: 'stock', view: stock, nav: null },
+];
+
+const viewRoot = document.getElementById('view');
+const bannerRoot = document.getElementById('banner');
+let current = null; // { name, view, params, inst }
+
+// ---------------- Sichtbare Werte ----------------
+const visible = new Map(); // sym -> Anzahl sichtbarer Elemente
+const io = new IntersectionObserver((entries) => {
+  let added = false;
+  for (const e of entries) {
+    const sym = e.target.dataset.watch;
+    const was = e.target._vis === true;
+    if (e.isIntersecting && !was) { visible.set(sym, (visible.get(sym) || 0) + 1); added = true; }
+    if (!e.isIntersecting && was) {
+      const n = (visible.get(sym) || 1) - 1;
+      if (n <= 0) visible.delete(sym);
+      else visible.set(sym, n);
+    }
+    e.target._vis = e.isIntersecting;
+  }
+  if (added) scheduleTick();
+}, { rootMargin: '80px 0px' });
+
+function observeView() {
+  io.disconnect();
+  visible.clear();
+  viewRoot.querySelectorAll('[data-watch]').forEach((n) => { n._vis = false; io.observe(n); });
+}
+
+// ---------------- Navigation ----------------
+function matchRoute(hash) {
+  for (const r of ROUTES) {
+    const m = r.re.exec(hash);
+    if (m) return { ...r, params: m.slice(1) };
+  }
+  return { ...ROUTES[0], params: [] };
+}
+
+function needsOnboarding() {
+  return !api.hasFinnhub() || !hasGame();
+}
+
+function route({ keepScroll = false } = {}) {
+  const hash = location.hash || '#/';
+  let r = matchRoute(hash);
+  if (needsOnboarding()) r = { name: 'onboarding', view: onboarding, nav: null, params: [] };
+  mount(r, keepScroll);
+}
+
+function mount(r, keepScroll) {
+  const y = window.scrollY;
+  try { current?.inst?.destroy?.(); } catch (e) { console.error(e); }
+  const frag = el('div', { class: `view view-${r.name}` });
+  const ctx = {
+    params: r.params,
+    observe: () => observeView(),
+    version: APP_VERSION,
+    done: () => { location.hash = '#/'; route(); },
+  };
+  let inst = {};
+  try {
+    inst = r.view.render(frag, ctx) || {};
+  } catch (e) {
+    console.error(e);
+    setKids(frag, el('div', { class: 'card notice notice-error' }, `Beim Anzeigen ist ein Fehler aufgetreten: ${e.message}`));
+  }
+  setKids(viewRoot, frag);
+  current = { ...r, inst };
+  document.body.dataset.route = r.name;
+  document.body.classList.toggle('is-pro', !!prefs.pro);
+  updateNav(r.nav);
+  observeView();
+  if (keepScroll) window.scrollTo(0, y);
+  else window.scrollTo(0, 0);
+  const titles = { home: 'Übersicht', search: 'Suchen', depot: 'Depot', settings: 'Einstellungen', onboarding: 'Willkommen' };
+  document.title = r.name === 'stock' ? `${decodeURIComponent(r.params[0] || '')} · Börsenspiel` : `${titles[r.name] || ''} · Börsenspiel`;
+  scheduleTick();
+}
+
+function rerender() {
+  if (!current) return route();
+  if (needsOnboarding() && current.name !== 'onboarding') return route();
+  mount(current, true);
+}
+
+function updateNav(active) {
+  document.querySelectorAll('[data-nav]').forEach((a) => {
+    const on = a.dataset.nav === active;
+    a.classList.toggle('active', on);
+    if (on) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  });
+  const hide = current?.name === 'onboarding';
+  document.body.classList.toggle('no-nav', hide);
+}
+
+window.addEventListener('hashchange', () => route());
+
+// ---------------- Kurse aktualisieren (nur Sichtbares, Limit beachten) ----------------
+let tickTimer = null;
+function scheduleTick() {
+  clearTimeout(tickTimer);
+  tickTimer = setTimeout(tick, 60);
+}
+
+function tick() {
+  if (document.hidden || !api.hasFinnhub()) return;
+  const sess = market.currentSession();
+  const regular = sess.state === 'regular';
+  const liveOk = api.live.connected;
+  const now = Date.now();
+  const want = new Map();
+  const add = (sym, prio, ttl) => {
+    const c = want.get(sym);
+    want.set(sym, { prio: Math.max(prio, c?.prio ?? 0), ttl: Math.min(ttl, c?.ttl ?? Infinity) });
+  };
+  const closedTTL = sess.state === 'closed' ? 10 * 60e3 : 2 * 60e3;
+  const visTTL = regular ? (liveOk ? 45e3 : 15e3) : closedTTL;
+  for (const sym of visible.keys()) add(sym, 30, visTTL);
+  if (game) {
+    const bgTTL = regular ? (liveOk ? 90e3 : 60e3) : 15 * 60e3;
+    for (const sym of Object.keys(game.positions)) add(sym, 20, bgTTL);
+    for (const o of trade.openOrders(game)) add(o.sym, 25, regular ? (liveOk ? 45e3 : 20e3) : 15 * 60e3);
+    add('SPY', 10, regular ? 120e3 : 15 * 60e3);
+  }
+  for (const [sym, { prio, ttl }] of want) {
+    if (api.isFetching(sym)) continue;
+    const err = api.quoteError(sym);
+    if (err && now - err.at < (err.code === 'nodata' ? 10 * 60e3 : 20e3)) continue;
+    const q = api.getQuote(sym);
+    if (!q || q.restored || now - q.fetchedAt > ttl) api.fetchQuote(sym, { priority: prio }).catch(() => {});
+  }
+  // Live-Verbindung nur während der regulären Handelszeit (dann gibt es Abschlüsse)
+  if (regular) {
+    api.live.setSymbols([...want.entries()].sort((a, b) => b[1].prio - a[1].prio).map(([s]) => s));
+    api.live.start();
+  } else if (api.live.connected || api.getStatus().live.code !== 'off') {
+    api.live.stop();
+  }
+  api.refreshMarketStatus();
+  api.refreshHolidays();
+  // Logos für Depot-Werte einmal laden (niedrige Priorität)
+  if (game) {
+    for (const [sym, p] of Object.entries(game.positions)) {
+      if (p.type !== 'etf' && !api.getProfile(sym)) api.fetchProfile(sym, { priority: 1 }).catch(() => {});
+    }
+  }
+  trade.snapshot();
+}
+setInterval(tick, 4000);
+
+// ---------------- Statusmeldungen ----------------
+let bannerTimer = null;
+function renderBanner() {
+  clearInterval(bannerTimer);
+  const st = api.getStatus().finnhub;
+  let b = null;
+  if (!navigator.onLine || st.code === 'offline') {
+    b = { tone: 'warn', ic: 'wifi', text: 'Keine Internetverbindung. Angezeigt werden die zuletzt geladenen Kurse mit ihrer Uhrzeit. Kaufen und Verkaufen geht erst wieder online.' };
+  } else if (st.code === 'auth') {
+    b = { tone: 'error', ic: 'key', text: st.message, action: { label: 'Schlüssel prüfen', href: '#/einstellungen' } };
+  } else if (st.code === 'limit') {
+    const left = Math.max(0, Math.ceil(((st.until || 0) - Date.now()) / 1000));
+    b = { tone: 'warn', ic: 'clock', text: `Abruf-Limit von Finnhub erreicht (60 pro Minute).${left ? ` Neue Kurse in ${left} s.` : ' Neue Kurse kommen gleich.'}` };
+    if (left) bannerTimer = setInterval(renderBanner, 1000);
+  } else if (st.code === 'network' || st.code === 'server') {
+    b = { tone: 'warn', ic: 'alert', text: st.message };
+  }
+  if (!b || current?.name === 'onboarding') {
+    bannerRoot.hidden = true;
+    setKids(bannerRoot);
+    return;
+  }
+  bannerRoot.hidden = false;
+  bannerRoot.className = `banner banner-${b.tone}`;
+  setKids(bannerRoot, 
+    icon(b.ic, { size: 20 }),
+    el('span', { class: 'banner-text', text: b.text }),
+    b.action ? el('a', { class: 'btn btn-small btn-secondary', href: b.action.href }, b.action.label) : null,
+  );
+}
+
+// ---------------- Ereignisse ----------------
+on('quotes', (syms) => {
+  updateQuoteNodes(syms);
+  for (const s of syms) trade.checkOrders(s);
+  try { current?.inst?.onQuotes?.(syms); } catch (e) { console.error(e); }
+});
+on('game', (d) => {
+  if (current?.name === 'onboarding') return;
+  if (d?.reset) return route();
+  if (current?.inst?.keepOnGame && hasGame()) return;
+  rerender();
+});
+on('history', () => { try { current?.inst?.onHistory?.(); } catch (e) { console.error(e); } });
+on('prefs', () => {
+  updateProBtn();
+  if (current?.name !== 'onboarding' && current?.name !== 'settings') rerender();
+  document.body.classList.toggle('is-pro', !!prefs.pro);
+});
+on('apistatus', () => renderBanner());
+on('toast', (t) => toast(t.text, t.tone));
+on('keys', () => { if (current?.name !== 'onboarding') rerender(); });
+
+window.addEventListener('online', () => { renderBanner(); scheduleTick(); });
+window.addEventListener('offline', () => { renderBanner(); api.live.stop(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) api.live.stop();
+  else { updateAllMarketPills(); scheduleTick(); }
+});
+setInterval(() => {
+  updateAllMarketPills();
+  // "Live"-Markierungen und Zeitangaben auffrischen
+  updateQuoteNodes([...new Set([...document.querySelectorAll('[data-q][data-k="stamp"]')].map((n) => n.dataset.q))]);
+}, 15000);
+
+// ---------------- Kopfzeile ----------------
+const proBtn = document.getElementById('proBtn');
+function updateProBtn() {
+  proBtn.setAttribute('aria-pressed', String(!!prefs.pro));
+  proBtn.title = prefs.pro ? 'Pro-Modus ist an (zum Ausschalten tippen)' : 'Pro-Modus einschalten';
+}
+proBtn.addEventListener('click', () => {
+  setPrefs({ pro: !prefs.pro });
+  toast(prefs.pro ? 'Pro-Modus ist an: Charts mit Zeiträumen, Limit/Stop-Loss, Watchlist, Verlauf und mehr.' : 'Einfacher Modus ist an.', 'info', 3000);
+});
+updateProBtn();
+document.getElementById('mktSlot').append(marketPill());
+
+// ---------------- Service Worker (Offline-Start, App-Installation) ----------------
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
+
+route();
+renderBanner();

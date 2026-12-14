@@ -1,0 +1,396 @@
+// Diagramme ohne fremde Bibliotheken: Linienchart (Canvas, mit Fadenkreuz) und Aufteilungsbalken.
+
+import { el, hexToRgba, fmtMoney, fmtPct, setKids, addKids } from './util.js';
+
+function cssVar(node, name, fallback) {
+  const v = getComputedStyle(node).getPropertyValue(name).trim();
+  return v || fallback;
+}
+
+function niceStep(span, count) {
+  const raw = span / Math.max(1, count);
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const n = raw / mag;
+  const step = n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10;
+  return step * mag;
+}
+
+/*
+  data = {
+    series: [{ name, color: '--var' | '#hex', points: [{ t, v }] }],
+    xMode: 'time' | 'index',
+    xDomain: [t0, t1] (optional, nur time),
+    baseline: { v, label } (optional, gestrichelte Referenzlinie),
+    fmtValue: (v) => string,   // Achse + Tooltip
+    fmtAxis: (v) => string,    // optional, Achse
+    fmtTime: (t) => string,    // Tooltip
+    fmtTick: (t) => string,    // X-Achse
+    area: true|false,
+  }
+*/
+export class LineChart {
+  constructor(host, { height = 220, axes = true, interactive = true, onHover = null, label = 'Kursverlauf' } = {}) {
+    this.opts = { height, axes, interactive, onHover };
+    this.wrap = el('div', { class: 'chart', style: { height: `${height}px` } });
+    this.canvas = el('canvas', { class: 'chart-canvas', role: 'img', 'aria-label': label, tabindex: interactive ? '0' : null });
+    this.tip = el('div', { class: 'chart-tip', hidden: true });
+    addKids(this.wrap, this.canvas, this.tip);
+    addKids(host, this.wrap);
+    this.data = null;
+    this.hover = null;
+    this.geom = null;
+    this.raf = 0;
+    this.ro = new ResizeObserver(() => this.schedule());
+    this.ro.observe(this.wrap);
+    this.mq = matchMedia('(prefers-color-scheme: dark)');
+    this.onScheme = () => this.schedule();
+    this.mq.addEventListener?.('change', this.onScheme);
+    if (interactive) this.bindPointer();
+  }
+
+  setData(data) {
+    this.data = data;
+    // Fadenkreuz bei Live-Aktualisierung beibehalten
+    const n = data?.series?.[0]?.points?.length || 0;
+    if (this.hover == null || this.hover >= n) {
+      this.hover = null;
+      this.tip.hidden = true;
+    }
+    this.wrap.classList.remove('is-loading');
+    this.schedule();
+  }
+
+  setLoading(on) {
+    this.wrap.classList.toggle('is-loading', !!on);
+  }
+
+  destroy() {
+    this.ro.disconnect();
+    this.mq.removeEventListener?.('change', this.onScheme);
+    cancelAnimationFrame(this.raf);
+    this.wrap.remove();
+  }
+
+  schedule() {
+    cancelAnimationFrame(this.raf);
+    this.raf = requestAnimationFrame(() => this.draw());
+  }
+
+  bindPointer() {
+    const c = this.canvas;
+    const move = (e) => {
+      if (!this.geom) return;
+      const r = c.getBoundingClientRect();
+      this.setHover(this.nearest(e.clientX - r.left));
+    };
+    c.addEventListener('pointermove', move);
+    c.addEventListener('pointerdown', move);
+    c.addEventListener('pointerleave', () => this.setHover(null));
+    c.addEventListener('pointercancel', () => this.setHover(null));
+    c.addEventListener('blur', () => this.setHover(null));
+    c.addEventListener('keydown', (e) => {
+      if (!this.geom) return;
+      const n = this.geom.n;
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        const cur = this.hover ?? n - 1;
+        this.setHover(Math.max(0, Math.min(n - 1, cur + (e.key === 'ArrowLeft' ? -1 : 1))));
+      } else if (e.key === 'Escape') this.setHover(null);
+    });
+  }
+
+  setHover(idx) {
+    if (idx === this.hover) return;
+    this.hover = idx;
+    this.schedule();
+    if (this.opts.onHover) {
+      const s = this.data?.series?.[0];
+      this.opts.onHover(idx == null || !s ? null : s.points[idx], idx);
+    }
+  }
+
+  nearest(x) {
+    const g = this.geom;
+    const pts = this.data.series[0].points;
+    if (!pts.length) return null;
+    if (this.data.xMode === 'index') {
+      return Math.max(0, Math.min(pts.length - 1, Math.round(((x - g.pl) / g.pw) * (pts.length - 1))));
+    }
+    const t = g.x0 + ((x - g.pl) / g.pw) * (g.x1 - g.x0);
+    let lo = 0;
+    let hi = pts.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (pts[mid].t < t) lo = mid;
+      else hi = mid;
+    }
+    return Math.abs(pts[lo].t - t) <= Math.abs(pts[hi].t - t) ? lo : hi;
+  }
+
+  draw() {
+    const d = this.data;
+    const w = this.wrap.clientWidth;
+    const h = this.opts.height;
+    if (!w) return;
+    const dpr = window.devicePixelRatio || 1;
+    const c = this.canvas;
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
+      c.width = Math.round(w * dpr);
+      c.height = Math.round(h * dpr);
+      c.style.width = `${w}px`;
+      c.style.height = `${h}px`;
+    }
+    const ctx = c.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    this.geom = null;
+    if (!d || !d.series?.length || !d.series[0].points.length) return;
+
+    const col = {
+      text2: cssVar(this.wrap, '--text-2', '#666'),
+      grid: cssVar(this.wrap, '--grid', '#e7e7e7'),
+      surface: cssVar(this.wrap, '--surface', '#fff'),
+      axis: cssVar(this.wrap, '--axis', '#c2c2c2'),
+    };
+    const colorOf = (s) => (s.color?.startsWith('--') ? cssVar(this.wrap, s.color, '#257de0') : s.color || '#257de0');
+    const axes = this.opts.axes;
+    let fmtAxis = d.fmtAxis || d.fmtValue || ((v) => fmtMoney(v));
+
+    // Wertebereich
+    let min = Infinity;
+    let max = -Infinity;
+    for (const s of d.series) for (const p of s.points) { if (p.v < min) min = p.v; if (p.v > max) max = p.v; }
+    if (d.baseline && Number.isFinite(d.baseline.v)) { min = Math.min(min, d.baseline.v); max = Math.max(max, d.baseline.v); }
+    if (min === max) { const pad = Math.abs(min) * 0.01 || 1; min -= pad; max += pad; }
+    const span = max - min;
+    min -= span * 0.08;
+    max += span * 0.08;
+    const step = niceStep(max - min, h < 160 ? 2 : 4);
+    const ticks = [];
+    for (let t = Math.ceil(min / step) * step; t <= max + 1e-9; t += step) ticks.push(+t.toFixed(10));
+    // Ergäbe die gerundete Achse doppelte Beschriftungen (sehr kleine Schwankung), genauer beschriften.
+    if (new Set(ticks.map((t) => fmtAxis(t))).size < ticks.length) fmtAxis = d.fmtValue || ((v) => fmtMoney(v));
+
+    ctx.font = '11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
+    let axisW = 0;
+    if (axes) for (const t of ticks) axisW = Math.max(axisW, ctx.measureText(fmtAxis(t)).width);
+    const pl = 2;
+    const pr = axes ? Math.ceil(axisW) + 12 : 6;
+    const pt = 10;
+    const pb = axes ? 22 : 8;
+    const pw = Math.max(10, w - pl - pr);
+    const ph = Math.max(10, h - pt - pb);
+    const pts0 = d.series[0].points;
+    const n = pts0.length;
+    const x0 = d.xDomain ? d.xDomain[0] : pts0[0].t;
+    const x1 = d.xDomain ? d.xDomain[1] : pts0[n - 1].t;
+    const xOf = (p, i) => (d.xMode === 'index'
+      ? pl + (n <= 1 ? pw / 2 : (i / (n - 1)) * pw)
+      : pl + (x1 === x0 ? pw / 2 : ((p.t - x0) / (x1 - x0)) * pw));
+    const yOf = (v) => pt + (1 - (v - min) / (max - min)) * ph;
+    this.geom = { pl, pw, pt, ph, x0, x1, n, xOf, yOf };
+
+    // Gitter + Y-Achse (rechts)
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = col.grid;
+    ctx.fillStyle = col.text2;
+    ctx.textBaseline = 'middle';
+    for (const t of ticks) {
+      const y = Math.round(yOf(t)) + 0.5;
+      if (axes) {
+        ctx.beginPath();
+        ctx.moveTo(pl, y);
+        ctx.lineTo(pl + pw, y);
+        ctx.stroke();
+        ctx.textAlign = 'left';
+        ctx.fillText(fmtAxis(t), pl + pw + 8, y);
+      }
+    }
+
+    // X-Achse
+    if (axes && d.fmtTick) {
+      ctx.textBaseline = 'alphabetic';
+      const count = Math.max(2, Math.min(5, Math.floor(pw / 90)));
+      const used = [];
+      for (let k = 0; k < count; k++) {
+        let x;
+        let label;
+        if (d.xMode === 'index') {
+          const i = Math.round((k / (count - 1)) * (n - 1));
+          x = xOf(pts0[i], i);
+          label = d.fmtTick(pts0[i].t);
+        } else {
+          const t = x0 + (k / (count - 1)) * (x1 - x0);
+          x = xOf({ t }, 0);
+          label = d.fmtTick(t);
+        }
+        if (used.includes(label)) continue;
+        used.push(label);
+        ctx.textAlign = k === 0 ? 'left' : k === count - 1 ? 'right' : 'center';
+        ctx.fillText(label, x, h - 6);
+      }
+    }
+
+    // Referenzlinie (z. B. Vortag / Start)
+    if (d.baseline && Number.isFinite(d.baseline.v)) {
+      const y = Math.round(yOf(d.baseline.v)) + 0.5;
+      ctx.save();
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = col.text2;
+      ctx.globalAlpha = 0.7;
+      ctx.beginPath();
+      ctx.moveTo(pl, y);
+      ctx.lineTo(pl + pw, y);
+      ctx.stroke();
+      ctx.restore();
+      if (d.baseline.label && axes) {
+        ctx.fillStyle = col.text2;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(d.baseline.label, pl + 4, y - 3);
+      }
+    }
+
+    // Linien
+    const single = d.series.length === 1;
+    d.series.forEach((s) => {
+      if (!s.points.length) return;
+      const color = colorOf(s);
+      ctx.beginPath();
+      s.points.forEach((p, i) => {
+        const x = xOf(p, i);
+        const y = yOf(p.v);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      if (single && d.area !== false) {
+        ctx.save();
+        const last = s.points.length - 1;
+        ctx.lineTo(xOf(s.points[last], last), pt + ph);
+        ctx.lineTo(xOf(s.points[0], 0), pt + ph);
+        ctx.closePath();
+        const grad = ctx.createLinearGradient(0, pt, 0, pt + ph);
+        grad.addColorStop(0, hexToRgba(color, 0.14));
+        grad.addColorStop(1, hexToRgba(color, 0));
+        ctx.fillStyle = grad;
+        ctx.fill();
+        ctx.restore();
+        ctx.beginPath();
+        s.points.forEach((p, i) => {
+          const x = xOf(p, i);
+          const y = yOf(p.v);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+      }
+      ctx.lineWidth = 2;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = color;
+      ctx.stroke();
+      // Endpunkt mit Ring
+      const li = s.points.length - 1;
+      dot(ctx, xOf(s.points[li], li), yOf(s.points[li].v), color, col.surface);
+    });
+
+    // Fadenkreuz + Tooltip
+    if (this.hover != null && this.hover < n) {
+      const i = this.hover;
+      const x = Math.round(xOf(pts0[i], i)) + 0.5;
+      ctx.strokeStyle = col.text2;
+      ctx.globalAlpha = 0.5;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, pt);
+      ctx.lineTo(x, pt + ph);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      const rows = [];
+      for (const s of d.series) {
+        const j = d.xMode === 'index' ? i : nearestByTime(s.points, pts0[i].t);
+        const p = s.points[j];
+        if (!p) continue;
+        dot(ctx, xOf(p, j), yOf(p.v), colorOf(s), col.surface);
+        rows.push({ s, p, color: colorOf(s) });
+      }
+      this.renderTip(rows, pts0[i], x, w);
+    } else {
+      this.tip.hidden = true;
+    }
+  }
+
+  renderTip(rows, p0, x, w) {
+    const d = this.data;
+    const fmtV = d.fmtValue || ((v) => fmtMoney(v));
+    setKids(this.tip);
+    for (const r of rows) {
+      const row = el('div', { class: 'tip-row' });
+      if (rows.length > 1) addKids(row, el('span', { class: 'tip-key', style: { background: r.color } }));
+      addKids(row, el('strong', { text: fmtV(r.p.v) }));
+      if (rows.length > 1) addKids(row, el('span', { class: 'tip-name', text: r.s.name }));
+      addKids(this.tip, row);
+    }
+    if (d.tipExtra) {
+      const extra = d.tipExtra(p0);
+      if (extra) addKids(this.tip, el('div', { class: 'tip-extra', text: extra }));
+    }
+    if (d.fmtTime) addKids(this.tip, el('div', { class: 'tip-time', text: d.fmtTime(p0.t) }));
+    this.tip.hidden = false;
+    const tw = this.tip.offsetWidth;
+    let left = x + 12;
+    if (left + tw > w - 4) left = x - tw - 12;
+    this.tip.style.left = `${Math.max(4, left)}px`;
+  }
+}
+
+function nearestByTime(pts, t) {
+  let best = 0;
+  let bd = Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const dd = Math.abs(pts[i].t - t);
+    if (dd < bd) { bd = dd; best = i; }
+  }
+  return best;
+}
+
+function dot(ctx, x, y, color, ring) {
+  ctx.beginPath();
+  ctx.arc(x, y, 6, 0, Math.PI * 2);
+  ctx.fillStyle = ring;
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x, y, 4, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
+// Aufteilungsbalken (Teil-vom-Ganzen), 28px hoch, mit Legende als Liste.
+// parts: [{ name, sub, value, color }]
+export function allocationBar(parts, { fmt = (v) => fmtMoney(v) } = {}) {
+  const total = parts.reduce((s, p) => s + Math.max(0, p.value), 0) || 1;
+  const bar = el('div', { class: 'segbar', role: 'img', 'aria-label': `Aufteilung: ${parts.map((p) => `${p.name} ${fmtPct(p.value / total, { sign: false, decimals: 1 })}`).join(', ')}` });
+  for (const p of parts) {
+    if (!(p.value > 0)) continue;
+    const share = p.value / total;
+    const seg = el('div', {
+      class: 'seg',
+      style: { flexGrow: String(p.value), background: p.color },
+      title: `${p.name}: ${fmt(p.value)} (${fmtPct(share, { sign: false, decimals: 1 })})`,
+      tabindex: '0',
+    });
+    if (share >= 0.1) addKids(seg, el('span', { class: `seg-label ${p.dark ? 'on-light' : ''}`, text: fmtPct(share, { sign: false, decimals: 0 }) }));
+    addKids(bar, seg);
+  }
+  const legend = el('ul', { class: 'seg-legend' });
+  for (const p of parts) {
+    if (!(p.value > 0)) continue;
+    addKids(legend, el('li', {},
+      el('span', { class: 'swatch', style: { background: p.color } }),
+      el('span', { class: 'lg-name' }, el('strong', { text: p.name }), p.sub ? el('span', { class: 'muted', text: ` ${p.sub}` }) : null),
+      el('span', { class: 'lg-val num', text: fmt(p.value) }),
+      el('span', { class: 'lg-pct num', text: fmtPct(p.value / total, { sign: false, decimals: 1 }) }),
+    ));
+  }
+  return el('div', { class: 'allocation' }, bar, legend);
+}

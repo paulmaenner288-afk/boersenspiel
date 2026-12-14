@@ -1,0 +1,235 @@
+// Einstellungen: Pro-Modus, Schlüssel, Spielregeln, Export/Import, Zurücksetzen, Info.
+
+import { el, icon, fmtMoney, parseNum, fmtDate, fmtDateTime, setKids, addKids } from '../util.js';
+import { game, prefs, setPrefs, setRules, exportData, parseImport, replaceGame, resetGame } from '../store.js';
+import * as api from '../api.js';
+import * as market from '../market.js';
+import { openSheet, confirmDialog, toast, toggle, segmented, labelInfo, infoBtn, showHelp } from '../ui.js';
+import { HELP } from '../help.js';
+
+export function render(root, { version }) {
+  const g = game;
+
+  // Modus
+  const modeCard = el('section', { class: 'card' },
+    el('div', { class: 'setting' },
+      el('div', {}, el('div', { class: 'setting-title', text: 'Pro-Modus' }),
+        el('div', { class: 'muted small', text: 'Zeigt Kurscharts mit Zeiträumen, Limit-Orders und Stop-Loss, Watchlist, Transaktionsverlauf, Depot-Aufteilung und den Vergleich mit dem S&P 500.' })),
+      toggle({ checked: prefs.pro, label: 'Pro-Modus', onChange: (v) => { setPrefs({ pro: v }); toast(v ? 'Pro-Modus ist an.' : 'Einfacher Modus ist an.', 'info', 2000); } }),
+    ),
+  );
+
+  // Schlüssel
+  const keysCard = el('section', { class: 'card' });
+  function renderKeys() {
+    const k = api.getKeys();
+    setKids(keysCard, 
+      el('h2', { class: 'card-title' }, icon('key', { size: 18 }), ' API-Schlüssel'),
+      el('p', { class: 'muted small privacy' }, icon('lock', { size: 14 }), el('span', { text: 'Nur auf diesem Gerät gespeichert – nicht im Code, nicht auf GitHub, nicht im Export.' })),
+      keyRow('Finnhub', 'Echtzeitkurse (Pflicht)', k.finnhub, 'finnhub'),
+      keyRow('Twelve Data', 'Kursverläufe/Charts (optional)', k.twelve, 'twelve'),
+    );
+  }
+  function keyRow(label, sub, value, which) {
+    return el('div', { class: 'setting' },
+      el('div', {},
+        el('div', { class: 'setting-title', text: label }),
+        el('div', { class: 'muted small', text: `${sub} · ${value ? `•••• ${value.slice(-4)}` : 'nicht hinterlegt'}` })),
+      el('div', { class: 'btn-row-inline' },
+        el('button', { class: 'btn btn-secondary btn-small', type: 'button', onclick: () => editKey(which, label) }, value ? 'Ändern' : 'Hinzufügen'),
+        value && which === 'twelve' ? el('button', {
+          class: 'btn btn-ghost btn-small', type: 'button',
+          onclick: async () => {
+            if (await confirmDialog({ title: 'Schlüssel entfernen?', text: 'Ohne Twelve-Data-Schlüssel gibt es keine Charts.', confirm: 'Entfernen', danger: true })) {
+              api.setKey('twelve', '');
+              renderKeys();
+            }
+          },
+        }, 'Entfernen') : null,
+      ),
+    );
+  }
+  function editKey(which, label) {
+    const input = el('input', { class: 'input', type: 'password', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: `${label}-Schlüssel`, 'aria-label': `${label}-Schlüssel`, autofocus: true });
+    const msg = el('div', { class: 'form-msg', role: 'status' });
+    const btn = el('button', { class: 'btn btn-primary btn-block', type: 'submit' }, 'Prüfen und speichern');
+    const form = el('form', {
+      class: 'stack',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        const key = api.cleanKey(input.value);
+        if (!key) return;
+        const mix = api.keyMixup(which, key);
+        if (mix) { msg.className = 'form-msg err'; msg.textContent = mix; return; }
+        btn.disabled = true;
+        msg.className = 'form-msg';
+        msg.textContent = 'Prüfe …';
+        try {
+          if (which === 'finnhub') await api.testFinnhubKey(key);
+          else await api.testTwelveKey(key);
+          api.setKey(which, key);
+          s.close();
+          toast(`${label}-Schlüssel gespeichert.`, 'success');
+          renderKeys();
+        } catch (err) {
+          msg.className = 'form-msg err';
+          msg.textContent = err.code === 'auth' ? `${label} hat diesen Schlüssel abgelehnt. Bitte kopiere ihn noch einmal vollständig aus deinem ${label}-Dashboard.` : err.message;
+          btn.disabled = false;
+        }
+      },
+    },
+    el('p', { class: 'muted small' }, 'Den Schlüssel findest du im Dashboard auf ',
+      el('a', { href: which === 'finnhub' ? 'https://finnhub.io/dashboard' : 'https://twelvedata.com/account/api-keys', target: '_blank', rel: 'noopener noreferrer', text: which === 'finnhub' ? 'finnhub.io' : 'twelvedata.com' }), '.'),
+    input, msg, btn);
+    const s = openSheet({ title: `${label}-Schlüssel`, content: form, className: 'sheet-small' });
+  }
+  renderKeys();
+
+  // Spielregeln
+  const rules = g.rules;
+  const feeFixed = el('input', { class: 'input input-small num', inputmode: 'decimal', value: String(rules.fees.fixed).replace('.', ','), 'aria-label': 'Feste Gebühr pro Order in Dollar' });
+  const feePct = el('input', { class: 'input input-small num', inputmode: 'decimal', value: String(rules.fees.percent).replace('.', ','), 'aria-label': 'Prozentuale Gebühr' });
+  const feeDetail = el('div', { class: 'fee-detail', hidden: !rules.fees.enabled },
+    el('label', { class: 'inline-field' }, el('span', { text: 'Fest pro Order' }), el('span', { class: 'input-unit' }, feeFixed, el('span', { text: '$' }))),
+    el('label', { class: 'inline-field' }, el('span', { text: 'plus vom Kurswert' }), el('span', { class: 'input-unit' }, feePct, el('span', { text: '%' }))),
+  );
+  const saveFees = () => {
+    const fixed = parseNum(feeFixed.value);
+    const percent = parseNum(feePct.value);
+    setRules({ fees: { fixed: fixed >= 0 && fixed <= 100 ? fixed : 1, percent: percent >= 0 && percent <= 5 ? percent : 0 } });
+  };
+  feeFixed.addEventListener('change', saveFees);
+  feePct.addEventListener('change', saveFees);
+
+  const rulesCard = el('section', { class: 'card' },
+    el('h2', { class: 'card-title', text: 'Spielregeln' }),
+    el('div', { class: 'setting' },
+      el('div', {}, el('div', { class: 'setting-title' }, labelInfo('Ordergebühr', 'gebuehr')), el('div', { class: 'muted small', text: 'Realistische Gebühr pro Kauf/Verkauf (z. B. 1 $).' })),
+      toggle({ checked: rules.fees.enabled, label: 'Ordergebühr', onChange: (v) => { setRules({ fees: { enabled: v } }); feeDetail.hidden = !v; } }),
+    ),
+    feeDetail,
+    el('div', { class: 'setting setting-col' },
+      el('div', {}, el('div', { class: 'setting-title' }, labelInfo('Handel bei geschlossener Börse', 'vormerken')),
+        el('div', { class: 'muted small', text: 'Vormerken = realistisch: Ausführung zum ersten Kurs nach der Öffnung. Sofort = zum letzten echten Kurs.' })),
+      segmented([{ value: 'queue', label: 'Vormerken' }, { value: 'instant', label: 'Sofort zum letzten Kurs' }], rules.closedMarket, (v) => setRules({ closedMarket: v }), { label: 'Handel bei geschlossener Börse' }),
+    ),
+    el('div', { class: 'setting' },
+      el('div', {}, el('div', { class: 'setting-title' }, labelInfo('Bruchstücke erlauben', 'bruch')), el('div', { class: 'muted small', text: 'Auch Teile einer Aktie kaufen, z. B. 0,25 Stück.' })),
+      toggle({ checked: rules.fractional !== false, label: 'Bruchstücke erlauben', onChange: (v) => setRules({ fractional: v }) }),
+    ),
+  );
+
+  // Spielstand
+  const fileInput = el('input', { type: 'file', accept: 'application/json,.json', hidden: true });
+  fileInput.addEventListener('change', async () => {
+    const f = fileInput.files?.[0];
+    fileInput.value = '';
+    if (!f) return;
+    try {
+      const imported = parseImport(await f.text());
+      const ok = await confirmDialog({
+        title: 'Spielstand importieren?',
+        text: [`Der importierte Spielstand (Start ${fmtDate(imported.createdAt)}, ${Object.keys(imported.positions).length} Positionen) ersetzt deinen aktuellen Spielstand auf diesem Gerät.`, 'Tipp: Exportiere vorher deinen aktuellen Stand, wenn du ihn behalten willst.'],
+        confirm: 'Ersetzen und importieren',
+        danger: true,
+      });
+      if (!ok) return;
+      replaceGame(imported);
+      toast('Spielstand importiert.', 'success');
+      location.hash = '#/';
+    } catch (e) {
+      toast(e.message, 'error', 6000);
+    }
+  });
+
+  const canShare = (() => {
+    try { return !!navigator.canShare?.({ files: [new File(['{}'], 'x.json', { type: 'application/json' })] }); } catch { return false; }
+  })();
+
+  const saveCard = el('section', { class: 'card' },
+    el('h2', { class: 'card-title', text: 'Spielstand' }),
+    el('p', { class: 'muted small', text: `Gestartet am ${fmtDate(g.createdAt)} mit ${fmtMoney(g.startCapital, { decimals: 0 })}. Der Spielstand wird automatisch auf diesem Gerät gespeichert.` }),
+    el('p', { class: 'muted small', text: 'Zum Übertragen zwischen MacBook und iPad: hier exportieren (z. B. per AirDrop), auf dem anderen Gerät importieren.' }),
+    el('div', { class: 'btn-grid' },
+      canShare ? el('button', { class: 'btn btn-secondary', type: 'button', onclick: () => doExport(true) }, icon('share', { size: 18 }), 'Teilen (AirDrop …)') : null,
+      el('button', { class: 'btn btn-secondary', type: 'button', onclick: () => doExport(false) }, icon('download', { size: 18 }), 'Als Datei sichern'),
+      el('button', { class: 'btn btn-secondary', type: 'button', onclick: () => fileInput.click() }, icon('upload', { size: 18 }), 'Importieren'),
+    ),
+    fileInput,
+    el('div', { class: 'danger-zone' },
+      el('button', { class: 'btn btn-danger-ghost', type: 'button', onclick: reset }, icon('trash', { size: 18 }), 'Spiel zurücksetzen'),
+    ),
+  );
+
+  async function doExport(share) {
+    const data = JSON.stringify(exportData(), null, 2);
+    const d = new Date();
+    const name = `boersenspiel-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.json`;
+    const file = new File([data], name, { type: 'application/json' });
+    if (share) {
+      try {
+        await navigator.share({ files: [file], title: 'Börsenspiel-Spielstand' });
+        return;
+      } catch (e) {
+        if (e.name === 'AbortError') return;
+      }
+    }
+    const url = URL.createObjectURL(file);
+    const a = el('a', { href: url, download: name });
+    addKids(document.body, a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    toast(`Gespeichert als „${name}“ (Downloads).`, 'success');
+  }
+
+  async function reset() {
+    const ok = await confirmDialog({
+      title: 'Spiel wirklich zurücksetzen?',
+      text: ['Dein Depot, alle Orders, Transaktionen und der Verlauf werden auf diesem Gerät gelöscht. Das kann nicht rückgängig gemacht werden.', 'Deine API-Schlüssel bleiben erhalten.'],
+      confirm: 'Ja, alles zurücksetzen',
+      danger: true,
+    });
+    if (!ok) return;
+    resetGame();
+    toast('Spiel zurückgesetzt. Wähle dein neues Startkapital.', 'info');
+    location.hash = '#/';
+  }
+
+  // Hilfe
+  const helpCard = el('section', { class: 'card' },
+    el('h2', { class: 'card-title' }, icon('book', { size: 18 }), ' Kleines Börsen-Lexikon'),
+    el('div', { class: 'help-grid' }, Object.entries(HELP).map(([k, h]) => el('button', { class: 'help-link', type: 'button', onclick: () => showHelp(k) }, h.title))),
+  );
+
+  // Info / Status
+  const statusBox = el('div', { class: 'muted small' });
+  function renderStatus() {
+    const u = api.usage();
+    const st = api.getStatus();
+    setKids(statusBox, 
+      el('div', { text: `Finnhub: ${u.finnhubLastMinute} von max. ${api.FINNHUB_PER_MINUTE} Abrufen in der letzten Minute (Limit 60).` }),
+      el('div', { text: `Live-Verbindung: ${st.live.code === 'ok' ? 'verbunden' : st.live.code === 'connecting' ? 'verbindet …' : market.isRegular() ? 'bereit – startet, sobald Kurse angezeigt werden' : 'aus (nur während der regulären Börsenzeit aktiv)'}` }),
+      el('div', { text: `Twelve Data heute: ${u.twelveToday} von ${api.TWELVE_PER_DAY} Abrufen.` }),
+    );
+  }
+  renderStatus();
+  const statusTimer = setInterval(renderStatus, 3000);
+
+  const aboutCard = el('section', { class: 'card' },
+    el('h2', { class: 'card-title', text: 'Über die App' }),
+    el('p', { class: 'muted small' }, 'Kurse: Finnhub (Echtzeit, US-Börse) · Kursverläufe: Twelve Data. Alle Zeiten in deutscher Zeit. ', infoBtn('daten')),
+    statusBox,
+    el('p', { class: 'muted small', text: 'Nur ein Spiel mit Spielgeld – keine Anlageberatung.' }),
+    el('p', { class: 'muted small', text: `Version ${version}` }),
+  );
+
+  addKids(root, 
+    el('h1', { class: 'page-title', text: 'Einstellungen' }),
+    el('div', { class: 'settings-grid' },
+      el('div', {}, modeCard, keysCard, rulesCard),
+      el('div', {}, saveCard, helpCard, aboutCard),
+    ),
+  );
+  return { keepOnGame: true, destroy: () => clearInterval(statusTimer) };
+}
