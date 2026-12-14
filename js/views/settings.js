@@ -227,6 +227,7 @@ export function render(root, { version }) {
     el('p', { class: 'muted small' }, 'Kurse: Finnhub (Echtzeit, US-Börse) · Kursverläufe: Twelve Data. Alle Zeiten in deutscher Zeit. ', infoBtn('daten')),
     statusBox,
     el('p', { class: 'muted small', text: 'Nur ein Spiel mit Spielgeld – keine Anlageberatung.' }),
+    legalNotice(),
     el('p', { class: 'muted small', text: `Version ${version}` }),
   );
 
@@ -238,4 +239,34 @@ export function render(root, { version }) {
     ),
   );
   return { keepOnGame: true, destroy: () => clearInterval(statusTimer) };
+}
+
+// Rechtliche Hinweise: Gesetzestext (amtliches Werk, § 5 UrhG) + was das für die App bedeutet
+const WPHG_URL = 'https://www.gesetze-im-internet.de/wphg/__2.html';
+const WPHG_ANLAGEBERATUNG = 'die Abgabe von persönlichen Empfehlungen im Sinne des Artikels 9 der Delegierten Verordnung (EU) 2017/565 an Kunden oder deren Vertreter, die sich auf Geschäfte mit bestimmten Finanzinstrumenten beziehen, sofern die Empfehlung auf eine Prüfung der persönlichen Umstände des Anlegers gestützt oder als für ihn geeignet dargestellt wird und nicht ausschließlich über Informationsverbreitungskanäle oder für die Öffentlichkeit bekannt gegeben wird (Anlageberatung).';
+const LEGAL_POINTS = [
+  ['Keine Anlageberatung.', 'Das Börsenspiel gibt keine persönlichen Empfehlungen, prüft nicht deine persönlichen Umstände und stellt keinen Wert als für dich geeignet dar. Lexikon, Statistiken und Vergleiche sind allgemeine Informationen für alle Nutzer – also genau das, was das Gesetz von der Anlageberatung ausnimmt.'],
+  ['Nur Spielgeld.', 'Es wird kein echtes Geld angelegt und keine echte Order an eine Börse geschickt. Gewinne und Verluste im Spiel sind nicht real und können nicht ausgezahlt werden.'],
+  ['Kurse ohne Gewähr.', 'Die Kurse kommen von Finnhub und Twelve Data. Trotz sorgfältiger Prüfung können sie verzögert, unvollständig oder fehlerhaft sein. Für ihre Richtigkeit wird keine Haftung übernommen.'],
+  ['Vergangenheit ist kein Versprechen.', 'Frühere Wertentwicklungen sind kein verlässlicher Hinweis auf künftige Ergebnisse. Echte Geldanlagen in Aktien, ETFs und Kryptowährungen sind mit Risiken bis hin zum Totalverlust verbunden.'],
+  ['Echte Entscheidungen.', 'Bevor du echtes Geld anlegst, informiere dich unabhängig und lass dich bei Bedarf von einer zugelassenen Beratung unterstützen.'],
+  ['Deine Daten.', 'Spielstand und API-Schlüssel werden nur auf deinem Gerät gespeichert. Es gibt kein Konto und kein Tracking. Die App wird über GitHub Pages ausgeliefert; Kursabfragen gehen direkt an Finnhub und Twelve Data.'],
+  ['Marken.', 'Namen und Logos von Unternehmen, ETFs und Indizes (z. B. S&P 500, Nasdaq-100, Dow Jones, MSCI World) gehören ihren jeweiligen Inhabern. Es besteht keine Verbindung zu ihnen.'],
+];
+function legalNotice() {
+  return el('details', { class: 'legal' },
+    el('summary', { class: 'legal-sum' }, 'Rechtliche Hinweise', icon('chevron', { size: 16 })),
+    el('div', { class: 'legal-body' },
+      el('p', { class: 'legal-lead', text: 'Was „Anlageberatung“ ist, legt das Wertpapierhandelsgesetz fest:' }),
+      el('figure', { class: 'legal-quote' },
+        el('blockquote', {},
+          el('p', { text: 'Wertpapierdienstleistungen im Sinne dieses Gesetzes sind […]' }),
+          el('p', {}, el('span', { class: 'legal-nr', text: '10. ' }), WPHG_ANLAGEBERATUNG)),
+        el('figcaption', {}, '§ 2 Abs. 8 Satz 1 Nr. 10 Wertpapierhandelsgesetz (WpHG) – ',
+          el('a', { class: 'link', href: WPHG_URL, target: '_blank', rel: 'noopener noreferrer', text: 'gesetze-im-internet.de' }))),
+      el('h3', { class: 'legal-h', text: 'Was das für das Börsenspiel bedeutet' }),
+      el('ul', { class: 'legal-list' }, LEGAL_POINTS.map(([b, t]) => el('li', {}, el('strong', { text: b }), ` ${t}`))),
+      el('p', { class: 'legal-sign', text: `Verfasser und Inhaber: Paul Männer · © ${Math.max(2026, new Date().getFullYear())}` }),
+    ),
+  );
 }

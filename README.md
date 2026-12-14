@@ -21,4 +21,6 @@ Der Spielstand wird automatisch auf dem Gerät gespeichert. Unter **Einstellunge
 
 Reines HTML/CSS/JavaScript ohne Build-Schritt, veröffentlicht über GitHub Pages. Ein Service Worker sorgt dafür, dass die App auch ohne Netz startet. Kurse werden nie zwischengespeichert, sondern immer live geladen. Logik-Tests: `tests/index.html`.
 
-Nur ein Spiel – keine Anlageberatung.
+Nur ein Spiel – keine Anlageberatung im Sinne von § 2 Abs. 8 Satz 1 Nr. 10 WpHG. Kurse ohne Gewähr. Die vollständigen rechtlichen Hinweise stehen in der App unter **Einstellungen → Über die App**.
+
+<sub>Verfasser und Inhaber: Paul Männer · © 2026</sub>

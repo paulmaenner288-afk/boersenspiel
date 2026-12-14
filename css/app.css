@@ -730,3 +730,22 @@ body.no-nav .lex-btn { display: none; }
 .ring-legend .lg-pct { font-weight: 650; }
 .ring-layout.has-active .ring-seg:not(.is-active) { opacity: 0.28; }
 .ring-layout.has-active .ring-legend li:not(.is-active) { opacity: 0.5; }
+
+/* ---------- Rechtliche Hinweise ---------- */
+.legal { margin: 10px 0 4px; border-top: 1px solid var(--border); padding-top: 4px; }
+.legal-sum { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; padding: 8px 0; font-size: 14px; font-weight: 650; color: var(--text-2); }
+.legal-sum::-webkit-details-marker { display: none; }
+.legal-sum .icon { transform: rotate(90deg); transition: transform 0.2s ease; }
+.legal[open] .legal-sum .icon { transform: rotate(-90deg); }
+.legal-body { font-size: 13.5px; line-height: 1.55; color: var(--text-2); padding-bottom: 4px; }
+.legal-lead { margin: 2px 0 8px; }
+.legal-quote { margin: 0 0 14px; padding: 10px 14px; border-left: 3px solid var(--border-strong, var(--border)); background: var(--surface-2); border-radius: 0 10px 10px 0; }
+.legal-quote blockquote { margin: 0; color: var(--text); font-style: italic; }
+.legal-quote blockquote p { margin: 0 0 6px; }
+.legal-nr { font-style: normal; font-weight: 650; }
+.legal-quote figcaption { font-size: 12.5px; margin-top: 4px; }
+.legal-h { font-size: 14px; font-weight: 700; color: var(--text); margin: 0 0 6px; }
+.legal-list { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
+.legal-list strong { color: var(--text); font-weight: 650; }
+.legal-sign { margin: 16px 0 0; font-size: 12px; color: var(--text-2); letter-spacing: 0.01em; }
+.legal-quote figcaption .link { font-size: inherit; font-weight: 600; }

@@ -16,7 +16,7 @@ import * as onboarding from './views/onboarding.js';
 import * as watchlist from './views/watchlist.js';
 import * as lexicon from './views/lexicon.js';
 
-export const APP_VERSION = '1.1.2';
+export const APP_VERSION = '1.1.3';
 
 const ROUTES = [
   { re: /^#?\/?$/, name: 'home', view: home, nav: 'home' },
