@@ -10,7 +10,7 @@ import { RateLimiter, normalizeQuote, parseTdTime, toMonthly, fhSymbol, rangeFor
 import * as stats from '../js/stats.js';
 import { normalizeGame } from '../js/store.js';
 import { BENCHMARKS } from '../js/symbols.js';
-import { chartScale } from '../js/charts.js';
+import { chartScale, ringLengths } from '../js/charts.js';
 import { LEXICON, CATEGORIES, HELP_TO_LEX, HELP_RELATED, LEX_BY_ID, searchLexicon, fold } from '../js/lexicon.js';
 import { HELP } from '../js/help.js';
 
@@ -279,6 +279,30 @@ t('Import: kaputte Datei wird abgelehnt', !!junk, junk);
   t('Chart-Skala: Kurs ↔ y', sc.yOfV(20) === 0 && sc.yOfV(10) === 100 && Math.abs(sc.vOfY(25) - 17.5) < 1e-12);
   const scT = chartScale({ pl: 10, pw: 100, pt: 0, ph: 100, x0: 0, x1: 1000, n: 2, pts, min: 0, max: 1, xMode: 'time' });
   t('Chart-Skala: Zeit-Modus linear', scT.xOfT(500) === 60 && scT.tOfX(60) === 500);
+}
+
+// ---------- Index-Vergleich: Zeitraum & Ring-Diagramm ----------
+{
+  const now = berlin('2026-12-14T23:00:00+01:00');
+  const h = 3600e3;
+  const d = 864e5;
+  t('Vergleich: Aktie am selben Handelstag → 1T', stats.compareRange(now - 3 * h, now, { sameSession: true }) === '1T');
+  t('Vergleich: Aktie vom Vortag → 1W (1T zeigt nur die letzte Sitzung)', stats.compareRange(now - 10 * h, now, { sameSession: false }) === '1W');
+  t('Vergleich: Krypto 10 Std. → 1T', stats.compareRange(now - 10 * h, now, { crypto: true }) === '1T');
+  t('Vergleich: Krypto 2 Tage → 1W', stats.compareRange(now - 2 * d, now, { crypto: true }) === '1W');
+  t('Vergleich: 20 Tage → 1M', stats.compareRange(now - 20 * d, now) === '1M');
+  t('Vergleich: 200 Tage → 1J', stats.compareRange(now - 200 * d, now) === '1J');
+  t('Vergleich: 3 Jahre → 5J', stats.compareRange(now - 3 * 365 * d, now) === '5J');
+  t('Vergleich: 8 Jahre → Gesamt', stats.compareRange(now - 8 * 365 * d, now) === 'Gesamt');
+
+  const C = 100;
+  const plain = ringLengths([1, 3], C, 4);
+  t('Ring: Anteile ohne Mindestlänge unverändert', Math.abs(plain[0] - 25) < 1e-9 && Math.abs(plain[1] - 75) < 1e-9);
+  const tiny = ringLengths([0.1, 9.9, 90], C, 4);
+  t('Ring: winziger Anteil bekommt Mindestlänge', Math.abs(tiny[0] - 4) < 1e-9, tiny.map((x) => x.toFixed(2)).join(' / '));
+  t('Ring: Summe bleibt der ganze Kreis', Math.abs(tiny.reduce((s, x) => s + x, 0) - C) < 1e-9);
+  t('Ring: Reihenfolge der großen Anteile bleibt', tiny[1] < tiny[2] && tiny[1] > 4);
+  t('Ring: leere Aufteilung → keine Bögen', ringLengths([0, 0], C, 4).every((x) => x === 0));
 }
 
 // ---------- Lexikon ----------

@@ -435,3 +435,121 @@ export function allocationBar(parts, { fmt = (v) => fmtMoney(v) } = {}) {
   }
   return el('div', { class: 'allocation' }, bar, legend);
 }
+
+// Ring-Diagramm (Donut) für die Aufteilung: Abschnitte mit 2 px Lücke, Summe in der Mitte.
+// Überfahren (Maus) oder Antippen eines Abschnitts bzw. einer Legendenzeile zeigt Name, Betrag und Anteil in der Mitte.
+// Gibt { node, update(parts) } zurück – update ändert die vorhandenen Elemente, damit Fokus und Auswahl bleiben.
+// parts: [{ name, sub?, value, color }]
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+// Bogenlängen für das Ring-Diagramm: anteilig, aber jeder Abschnitt mindestens minLen lang
+// (sehr kleine Anteile bleiben sichtbar; der Platz dafür kommt anteilig von den großen).
+export function ringLengths(values, circumference, minLen) {
+  const total = values.reduce((s, v) => s + v, 0);
+  if (!(total > 0)) return values.map(() => 0);
+  let lens = values.map((v) => (v / total) * circumference);
+  if (values.length < 2 || minLen * values.length >= circumference) return lens;
+  const small = lens.map((l) => l < minLen);
+  const extra = lens.reduce((s, l, i) => s + (small[i] ? minLen - l : 0), 0);
+  const bigSum = lens.reduce((s, l, i) => s + (small[i] ? 0 : l), 0);
+  lens = lens.map((l, i) => (small[i] ? minLen : l - (extra * l) / bigSum));
+  return lens;
+}
+export function allocationRing({ fmt = (v) => fmtMoney(v), label = 'Aufteilung', centerTitle = 'Gesamt', size = 184, thickness = 26 } = {}) {
+  const c0 = size / 2;
+  const r = (size - thickness) / 2;
+  const C = 2 * Math.PI * r;
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${size} ${size}`);
+  svg.setAttribute('class', 'ring-svg');
+  svg.setAttribute('aria-hidden', 'true');
+  const grp = document.createElementNS(SVG_NS, 'g');
+  grp.setAttribute('transform', `rotate(-90 ${c0} ${c0})`);
+  svg.append(grp);
+  const cName = el('div', { class: 'ring-name' });
+  const cVal = el('div', { class: 'ring-val num' });
+  const cPct = el('div', { class: 'ring-pct num' });
+  const wrap = el('div', { class: 'ring-wrap', role: 'img', style: { width: `${size}px`, height: `${size}px` } },
+    svg, el('div', { class: 'ring-center', style: { inset: `${thickness + 6}px` } }, cName, cVal, cPct));
+  const legend = el('ul', { class: 'seg-legend ring-legend' });
+  const node = el('div', { class: 'ring-layout' }, wrap, legend);
+  let parts = [];
+  let total = 0;
+  let active = null;
+  let pinned = false;
+  let keys = '';
+
+  const shareText = (p) => fmtPct(total ? p.value / total : 0, { sign: false, decimals: 1 });
+  function show() {
+    const p = parts.find((x) => x.name === active);
+    if (!p) active = null;
+    cName.textContent = p ? p.name : centerTitle;
+    cVal.textContent = fmt(p ? p.value : total);
+    cPct.textContent = p ? shareText(p) : '';
+    node.classList.toggle('has-active', !!p);
+    for (const n of node.querySelectorAll('[data-name]')) n.classList.toggle('is-active', n.dataset.name === active);
+  }
+  const hover = (name) => { if (!pinned) { active = name; show(); } };
+  const toggle = (name) => {
+    if (pinned && active === name) { pinned = false; active = null; } else { pinned = true; active = name; }
+    show();
+  };
+  const handlers = (name) => ({
+    onpointerenter: (e) => { if (e.pointerType === 'mouse') hover(name); },
+    onpointerleave: (e) => { if (e.pointerType === 'mouse') hover(null); },
+    onclick: () => toggle(name),
+  });
+
+  function build() {
+    grp.replaceChildren();
+    for (const p of parts) {
+      const c = document.createElementNS(SVG_NS, 'circle');
+      for (const [k, v] of Object.entries({ cx: c0, cy: c0, r, fill: 'none', 'stroke-width': thickness, class: 'ring-seg' })) c.setAttribute(k, String(v));
+      c.dataset.name = p.name;
+      const h = handlers(p.name);
+      c.addEventListener('pointerenter', h.onpointerenter);
+      c.addEventListener('pointerleave', h.onpointerleave);
+      c.addEventListener('click', h.onclick);
+      grp.append(c);
+    }
+    setKids(legend, ...parts.map((p) => {
+      const h = handlers(p.name);
+      return el('li', {
+        tabindex: '0', dataset: { name: p.name }, ...h,
+        onfocus: () => hover(p.name), onblur: () => hover(null),
+        onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(p.name); } },
+      },
+      el('span', { class: 'swatch' }),
+      el('span', { class: 'lg-name' }, el('strong', { class: 'lg-title' }), el('span', { class: 'muted lg-sub' })),
+      el('span', { class: 'lg-pct num' }));
+    }));
+  }
+
+  function update(next) {
+    parts = (next || []).filter((p) => p.value > 0);
+    total = parts.reduce((s, p) => s + p.value, 0);
+    const k = parts.map((p) => p.name).join('|');
+    if (k !== keys) { keys = k; build(); }
+    const gap = parts.length > 1 ? 2 : 0;
+    const lens = ringLengths(parts.map((p) => p.value), C, gap + 2);
+    let acc = 0;
+    const segs = grp.children;
+    parts.forEach((p, i) => {
+      const len = lens[i];
+      const vis = Math.max(0.5, len - gap);
+      segs[i].setAttribute('stroke', p.color);
+      segs[i].setAttribute('stroke-dasharray', `${vis.toFixed(2)} ${C.toFixed(2)}`);
+      segs[i].setAttribute('stroke-dashoffset', String(-(acc + gap / 2)));
+      acc += len;
+      const li = legend.children[i];
+      li.querySelector('.swatch').style.background = p.color;
+      li.querySelector('.lg-title').textContent = p.name;
+      li.querySelector('.lg-sub').textContent = [p.sub, fmt(p.value)].filter(Boolean).join(' · ');
+      li.querySelector('.lg-pct').textContent = shareText(p);
+      li.setAttribute('aria-label', `${p.name}: ${fmt(p.value)}, ${shareText(p)}`);
+    });
+    wrap.setAttribute('aria-label', `${label}: ${parts.map((p) => `${p.name} ${shareText(p)}`).join(', ')}`);
+    show();
+  }
+  return { node, update };
+}

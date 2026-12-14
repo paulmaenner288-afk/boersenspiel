@@ -6,7 +6,8 @@ import { valuation } from '../trade.js';
 import { POPULAR, POPULAR_CRYPTO, info } from '../symbols.js';
 import { showTab } from './search.js';
 import { LEXICON } from '../lexicon.js';
-import { LineChart } from '../charts.js';
+import { LineChart, allocationRing } from '../charts.js';
+import { typeParts } from './depot.js';
 import { quoteRow, positionRow, labelInfo, emptyState, marketPill, infoBtn } from '../ui.js';
 import * as api from '../api.js';
 import * as market from '../market.js';
@@ -47,6 +48,7 @@ export function render(root) {
       ? `Für ${v.missing.join(', ')} gibt es noch keinen Kurs – bis dahin zählt der Kaufwert.`
       : '';
     drawHistory(v);
+    if (ringCard) ring.update(typeParts(g, v));
   }
 
   function drawHistory(v) {
@@ -95,6 +97,14 @@ export function render(root) {
         el('a', { class: 'btn btn-secondary', href: '#/suche' }, icon('search', { size: 18 }), 'Wert suchen'))),
   );
 
+  // Aufteilung als Ring (sobald etwas gekauft ist)
+  const ring = allocationRing({ label: 'Aufteilung deines Vermögens', centerTitle: 'Gesamtvermögen', size: 168, thickness: 24 });
+  const ringCard = positions.length
+    ? el('section', {},
+      el('div', { class: 'section-head' }, labelInfo('Aufteilung', 'aufteilung', 'h2'), el('a', { class: 'link', href: '#/depot' }, 'Details', icon('chevron', { size: 16 }))),
+      el('div', { class: 'card ring-card' }, ring.node))
+    : null;
+
   // Watchlist (Pro immer, sonst sobald etwas darauf steht)
   const watch = prefs.pro || g.watchlist.length
     ? el('section', {},
@@ -120,7 +130,7 @@ export function render(root) {
   );
 
   addKids(root, el('div', { class: 'home-grid' },
-    el('div', { class: 'col-main' }, hero, tip, depot),
+    el('div', { class: 'col-main' }, hero, tip, depot, ringCard),
     el('div', { class: 'col-side' }, watch, popular, crypto,
       el('a', { class: 'card lex-teaser', href: '#/lexikon' },
         el('span', { class: 'lex-teaser-icon', 'aria-hidden': 'true' }, icon('book', { size: 22 })),

@@ -43,7 +43,9 @@ export function render(root, { params }) {
   const priceBig = qNode('div', sym, 'price', { class: 'price-big num' });
   const chgLine = qNode('div', sym, 'chgabs');
   const stamp = qNode('div', sym, 'stamp', { class: 'stamp' });
-  const hoverInfo = el('div', { class: 'hover-info', hidden: true });
+  // Kurs/Zeit unter dem Finger erscheint an der Stelle der Tagesveränderung – feste Höhe, damit der Chart nicht springt
+  const hoverInfo = el('div', { class: 'hover-info', text: '\u00a0' });
+  const hoverSlot = el('div', { class: 'hover-slot' }, chgLine, hoverInfo);
   const errBox = el('div', { class: 'notice notice-error', hidden: true, role: 'alert' });
 
   const head = el('section', { class: 'stock-head', dataset: { watch: sym } },
@@ -55,7 +57,7 @@ export function render(root, { params }) {
       ),
       watchBtn,
     ),
-    priceBig, hoverInfo, chgLine,
+    priceBig, hoverSlot,
     el('div', { class: 'stamp-row' }, stamp, infoBtn('stand')),
     el('div', { class: 'mkt-row' }, crypto ? cryptoPill() : marketPill({ long: true }), infoBtn(crypto ? 'krypto-zeiten' : 'zeiten')),
     errBox,
@@ -65,9 +67,9 @@ export function render(root, { params }) {
   const pc = priceChart(sym, {
     name, crypto, height: pro ? 240 : 200, defaultRange: pro ? '1T' : '1M',
     onHover: (p, whenText) => {
-      if (!p) { hoverInfo.hidden = true; priceBig.classList.remove('is-hover'); return; }
+      if (!p) { hoverSlot.classList.remove('is-hover'); priceBig.classList.remove('is-hover'); return; }
       priceBig.classList.add('is-hover');
-      hoverInfo.hidden = false;
+      hoverSlot.classList.add('is-hover');
       hoverInfo.textContent = `${fmtPrice(p.v)} ${whenText(p.t)}`;
     },
   });

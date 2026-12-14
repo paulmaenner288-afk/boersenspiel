@@ -114,16 +114,16 @@ export function render(root, { done }) {
   function gameStep() {
     let capital = 10000;
     const custom = el('input', {
-      class: 'input', inputmode: 'decimal', autocomplete: 'off', placeholder: 'Eigener Betrag in $', 'aria-label': 'Eigener Betrag in Dollar',
+      class: 'input', inputmode: 'decimal', autocomplete: 'off', placeholder: 'z. B. 50.000', 'aria-label': 'Eigener Betrag in Dollar',
       oninput: () => {
         const v = parseNum(custom.value);
         if (v > 0) { capital = v; chips.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', 'false')); }
         updateBtn();
       },
     });
-    const chips = el('div', { class: 'chips', role: 'group', 'aria-label': 'Startkapital' },
+    const chips = el('div', { class: 'cap-grid', role: 'group', 'aria-label': 'Startkapital' },
       ...CAPITALS.map((c) => el('button', {
-        class: 'chip', type: 'button', 'aria-pressed': String(c === capital),
+        class: 'chip cap-btn', type: 'button', 'aria-pressed': String(c === capital),
         onclick: (e) => {
           capital = c;
           custom.value = '';
@@ -166,13 +166,15 @@ export function render(root, { done }) {
       stepLabel(3),
       el('h1', { tabindex: '-1', text: 'Mit wie viel Spielgeld startest du?' }),
       el('p', { class: 'lead', text: 'Das ist dein Startkapital in US-Dollar. Du kannst das Spiel später jederzeit neu starten.' }),
-      chips,
-      custom,
-      startBtn,
-      el('div', { class: 'divider' }, el('span', { text: 'oder' })),
-      el('button', { class: 'btn btn-secondary btn-block', type: 'button', onclick: () => fileInput.click() }, icon('upload', { size: 18 }), 'Spielstand von anderem Gerät importieren'),
-      fileInput,
-      err,
+      el('div', { class: 'ob-capital' },
+        chips,
+        el('label', { class: 'field' }, el('span', { class: 'field-label', text: 'Oder eigener Betrag' }), custom),
+        startBtn,
+        el('div', { class: 'divider' }, el('span', { text: 'oder' })),
+        el('button', { class: 'btn btn-secondary btn-block', type: 'button', onclick: () => fileInput.click() }, icon('upload', { size: 18 }), 'Spielstand von anderem Gerät importieren'),
+        fileInput,
+        err,
+      ),
     );
   }
 

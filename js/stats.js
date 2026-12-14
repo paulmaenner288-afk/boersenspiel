@@ -136,6 +136,18 @@ export function benchmarkSeries(points, start, benchPoints, benchNow, now) {
   return { me, bench };
 }
 
+// Welcher Chart-Zeitraum von Twelve Data deckt die Zeit seit `fromT` ab (möglichst fein)?
+// 1T bei Aktien nur, wenn der Start am selben New Yorker Handelstag liegt (1T = letzte Sitzung).
+export function compareRange(fromT, now, { crypto = false, sameSession = false } = {}) {
+  const span = now - fromT;
+  if (span <= 20 * 3600e3 && (crypto || sameSession)) return '1T';
+  if (span <= 6.5 * 864e5) return '1W';
+  if (span <= 30 * 864e5) return '1M';
+  if (span <= 365 * 864e5) return '1J';
+  if (span <= 5 * 365 * 864e5) return '5J';
+  return 'Gesamt';
+}
+
 // Prozentpunkte deutsch: 0,59
 export function fmtPts(x) {
   return Math.abs(x).toFixed(2).replace('.', ',');

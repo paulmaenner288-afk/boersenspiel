@@ -144,7 +144,8 @@ export function render(root, { params }) {
     const m = info(sym);
     const crypto = isCrypto(sym);
     priceBig = qNode('div', sym, 'price', { class: 'price-big num' });
-    hoverInfo = el('div', { class: 'hover-info', hidden: true });
+    hoverInfo = el('div', { class: 'hover-info', text: '\u00a0' });
+    const hoverSlot = el('div', { class: 'hover-slot' }, qNode('div', sym, 'chgabs'), hoverInfo);
     layer = new DrawingLayer(sym);
     // Zähler „✎ 3“ in der Liste aktuell halten
     layer.onChange = () => {
@@ -161,9 +162,9 @@ export function render(root, { params }) {
       below: layer.panel,
       onDraw: (geom) => layer?.render(geom),
       onHover: (p, whenText) => {
-        if (!p) { hoverInfo.hidden = true; priceBig.classList.remove('is-hover'); return; }
+        if (!p) { hoverSlot.classList.remove('is-hover'); priceBig.classList.remove('is-hover'); return; }
         priceBig.classList.add('is-hover');
-        hoverInfo.hidden = false;
+        hoverSlot.classList.add('is-hover');
         hoverInfo.textContent = `${fmtPrice(p.v)} ${whenText(p.t)}`;
       },
     });
@@ -175,8 +176,7 @@ export function render(root, { params }) {
           el('h2', { class: 'watch-name', text: m.name }),
           el('div', { class: 'row-sub' }, el('span', { class: 'sym', text: displaySym(sym) }), m.type === 'etf' || m.type === 'crypto' ? typeBadge(m.type) : null)),
         el('button', { class: 'icon-btn watch-btn on', type: 'button', 'aria-pressed': 'true', 'aria-label': `${displaySym(sym)} von der Watchlist entfernen`, title: 'Von der Watchlist entfernen', onclick: removeSel }, icon('star', { size: 22 }))),
-      el('div', { class: 'watch-price' }, priceBig, qNode('div', sym, 'chgabs')),
-      hoverInfo,
+      el('div', { class: 'watch-price' }, priceBig, hoverSlot),
       el('div', { class: 'watch-meta' },
         qNode('span', sym, 'stamp', { class: 'stamp' }),
         crypto ? cryptoPill() : marketPill(),

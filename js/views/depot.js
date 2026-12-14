@@ -4,8 +4,9 @@
 import { el, icon, fmtMoney, fmtPrice, fmtPct, fmtQty, fmtStamp, fmtDate, fmtDateTime, fmtClock, toneOf, setKids, addKids } from '../util.js';
 import { game, prefs, setPrefs, setBenchStart } from '../store.js';
 import { valuation, positionStats, openOrders } from '../trade.js';
-import { LineChart, allocationBar } from '../charts.js';
+import { LineChart, allocationRing } from '../charts.js';
 import * as api from '../api.js';
+import * as market from '../market.js';
 import { avatar, labelInfo, emptyState, qNode, infoBtn, segmented } from '../ui.js';
 import { orderItem } from './stock.js';
 import { displaySym, isCrypto, unitOf, BENCHMARKS } from '../symbols.js';
@@ -16,6 +17,17 @@ const MIN_SPAN = 15 * 60e3; // Charts erst ab 15 Minuten Verlauf – vorher sage
 
 // „3,5 Stk.“ bzw. „0,0015 BTC“
 const qtyText = (sym, q) => `${fmtQty(q)} ${isCrypto(sym) ? unitOf(sym) : 'Stk.'}`;
+
+// Aufteilung nach Art für das Ring-Diagramm (Farben folgen der Art, nie dem Rang)
+export function typeParts(g, v) {
+  const a = stats.allocationByType(g.positions, (s) => api.getQuote(s)?.price ?? null, v.cash);
+  return [
+    { name: 'Aktien', value: a.stock, color: 'var(--series-1)' },
+    { name: 'ETFs', value: a.etf, color: 'var(--series-2)' },
+    { name: 'Krypto', value: a.crypto, color: 'var(--series-7)' },
+    { name: 'Bargeld', value: a.cash, color: 'var(--neutral-fill)' },
+  ];
+}
 
 // Verlauf des Gesamtvermögens + aktueller Wert als letzter Punkt
 function allPoints(g, v) {
@@ -167,18 +179,12 @@ export function render(root) {
   }
 
   // ---------- Aufteilung nach Art ----------
-  const typeCard = el('section', { class: 'card' });
+  const typeRing = allocationRing({ label: 'Aufteilung nach Art', centerTitle: 'Gesamtvermögen' });
+  const typeCard = el('section', { class: 'card ring-card' },
+    el('h2', { class: 'card-title' }, labelInfo('Aufteilung nach Art', 'aufteilung')),
+    typeRing.node);
   function renderTypeAlloc(v) {
-    const a = stats.allocationByType(g.positions, (s) => api.getQuote(s)?.price ?? null, v.cash);
-    setKids(typeCard,
-      el('h2', { class: 'card-title' }, labelInfo('Aufteilung nach Art', 'aufteilung')),
-      allocationBar([
-        { name: 'Aktien', value: a.stock, color: 'var(--series-1)' },
-        { name: 'ETFs', value: a.etf, color: 'var(--series-2)' },
-        { name: 'Krypto', value: a.crypto, color: 'var(--series-7)' },
-        { name: 'Bargeld', value: a.cash, color: 'var(--neutral-fill)' },
-      ]),
-    );
+    typeRing.update(typeParts(g, v));
   }
 
   // ---------- Vergleich mit Indizes ----------
@@ -195,8 +201,13 @@ export function render(root) {
 
   // ---------- Pro-Bereich ----------
   let allocCard = null;
+  let allocRing = null;
+  const allocEmpty = el('p', { class: 'muted', text: 'Noch alles in Bargeld. Sobald du kaufst, siehst du hier die Aufteilung.' });
   if (pro) {
-    allocCard = el('section', { class: 'card' });
+    allocRing = allocationRing({ label: 'Aufteilung nach Werten', centerTitle: 'Gesamtvermögen' });
+    allocCard = el('section', { class: 'card ring-card' },
+      el('h2', { class: 'card-title' }, labelInfo('Aufteilung nach Werten', 'aufteilung')),
+      allocRing.node, allocEmpty);
     const orders = openOrders(g);
     const ordersCard = el('section', { class: 'card' },
       el('h2', { class: 'card-title' }, labelInfo('Offene Orders', 'order')),
@@ -232,10 +243,9 @@ export function render(root) {
     const parts = named.map((h) => ({ name: displaySym(h.sym), sub: h.p.name, value: h.value, color: `var(--series-${g.colorSlots[h.sym]})` }));
     if (rest.length) parts.push({ name: 'Weitere', sub: `${rest.length} Werte`, value: rest.reduce((s, h) => s + h.value, 0), color: 'var(--series-7)' });
     parts.push({ name: 'Bargeld', sub: '', value: v.cash, color: 'var(--neutral-fill)' });
-    setKids(allocCard,
-      el('h2', { class: 'card-title' }, labelInfo('Aufteilung nach Werten', 'aufteilung')),
-      held.length ? allocationBar(parts) : el('p', { class: 'muted', text: 'Noch alles in Bargeld. Sobald du kaufst, siehst du hier die Aufteilung.' }),
-    );
+    allocRing.node.hidden = !held.length;
+    allocEmpty.hidden = !!held.length;
+    allocRing.update(parts);
   }
 
   addKids(root, ...sections);
@@ -301,17 +311,40 @@ function comparisonCard(g) {
   }
   const head = el('div', { class: 'cmp-head' });
   const host = el('div', { class: 'chart-host' });
-  const msg = el('p', { class: 'muted small' });
-  const node = el('section', { class: 'card' }, title, chips, head, host, msg);
-  const chart = new LineChart(host, { height: 200, label: 'Deine Entwicklung im Vergleich' });
+  const msg = el('p', { class: 'cmp-msg' });
+  const note = el('p', { class: 'muted small cmp-note' });
+  const node = el('section', { class: 'card' }, title, chips, msg, head, host, note);
+  const chart = new LineChart(host, { height: 220, label: 'Deine Entwicklung im Vergleich zum Index' });
 
   const startOf = (sym) => g.bench?.[sym] || (sym === 'SPY' && g.spyStart ? { ...g.spyStart, src: 'start' } : null);
   const loading = new Set();
   const errors = new Map();
 
-  // Startkurs zum Spielstart nachladen (1 Abruf bei Twelve Data), falls er noch fehlt
+  // Kursverlauf des Index seit Spielstart von Twelve Data (gleicher Zwischenspeicher wie die Kurscharts).
+  // Ohne Twelve-Data-Schlüssel: nur die selbst aufgezeichneten Kurse.
+  const histLoading = new Set();
+  const histTried = new Map();
+  const histFailed = new Set();
+  function benchBars(sym, from) {
+    if (!api.hasTwelve() || histFailed.has(sym)) return null;
+    const now = Date.now();
+    const range = stats.compareRange(from, now, { crypto: isCrypto(sym), sameSession: market.nyParts(from).key === market.nyParts(now).key });
+    const key = `${sym}|${range}`;
+    if (!histLoading.has(key) && !(now - (histTried.get(key) || 0) < 10 * 60e3)) {
+      histTried.set(key, now);
+      histLoading.add(key);
+      api.fetchHistory(sym, range)
+        .catch((e) => { if (e.code === 'nodata' || e.code === 'forbidden') histFailed.add(sym); })
+        .finally(() => { histLoading.delete(key); if (sel === sym) update(); });
+    }
+    return api.cachedHistory(sym, range)?.points || null;
+  }
+
+  // Startkurs zum Spielstart nachladen (1 Abruf bei Twelve Data), falls er fehlt oder erst später
+  // aufgezeichnet wurde (z. B. weil damals noch kein Twelve-Data-Schlüssel hinterlegt war)
   async function ensureStart(sym) {
-    if (startOf(sym) || loading.has(sym) || errors.has(sym)) return;
+    const s = startOf(sym);
+    if ((s && s.t - g.createdAt < 15 * 60e3) || loading.has(sym) || errors.has(sym)) return;
     if (Date.now() - g.createdAt < 15 * 60e3 || !api.hasTwelve() || api.priceAtFailed(sym)) return; // kommt mit dem nächsten Kurs
     loading.add(sym);
     try {
@@ -338,6 +371,7 @@ function comparisonCard(g) {
     if (!start || !benchNow || v.missing.length) {
       host.hidden = true;
       setKids(head);
+      setKids(note);
       msg.textContent = loading.has(sel)
         ? `Lade den Kurs von ${b.name} zum Spielstart …`
         : !start
@@ -357,12 +391,16 @@ function comparisonCard(g) {
     msg.textContent = Math.abs(c.diffPts) < 0.005
       ? `Du liegst gleichauf mit ${b.dat} – gemessen ${sinceText}.`
       : `Du liegst ${stats.fmtPts(c.diffPts)} Prozentpunkte ${c.diffPts > 0 ? 'vor' : 'hinter'} ${b.dat} – gemessen ${sinceText}.`;
-    const benchPts = g.history.map((p) => ({ t: p.t, price: p.b?.[sel] ?? (sel === 'SPY' ? p.spy : null) }));
+    const bars = benchBars(sel, start.t);
+    const benchPts = bars
+      ? bars.map((p) => ({ t: p.t, price: p.v }))
+      : g.history.map((p) => ({ t: p.t, price: p.b?.[sel] ?? (sel === 'SPY' ? p.spy : null) }));
     const s = stats.benchmarkSeries(pts, start, benchPts, benchNow, Date.now());
-    const enough = s.me.length >= 3 && s.me.at(-1).t - s.me[0].t >= MIN_SPAN;
+    const enough = s.me.length >= 2 && s.me.at(-1).t - s.me[0].t >= MIN_SPAN;
     host.hidden = !enough;
+    setKids(note, enough ? `${b.name}: ${bars ? `Kursverlauf von Twelve Data${isCrypto(sel) ? ' (Coinbase)' : ` über ${b.via}`}` : 'von der App aufgezeichnete Kurse'} · Du: dein Gesamtvermögen, aufgezeichnet alle 5 Minuten, solange die App geöffnet ist.` : '');
     if (!enough) {
-      msg.textContent += ' Der Chart erscheint, sobald etwas Verlauf aufgezeichnet ist (die App speichert alle 5 Minuten).';
+      msg.textContent += ' Das Diagramm erscheint, sobald dein Spiel 15 Minuten alt ist.';
       return;
     }
     const span = s.me.at(-1).t - s.me[0].t;
