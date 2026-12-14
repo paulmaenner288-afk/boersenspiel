@@ -1,13 +1,13 @@
 # Börsenspiel
 
-Eine Börsensimulation mit Spielgeld: Du kaufst und verkaufst echte US-Aktien und US-ETFs zu den echten, aktuellen Börsenkursen. Echtes Geld ist nie im Spiel.
+Eine Börsensimulation mit Spielgeld: Du kaufst und verkaufst echte US-Aktien, US-ETFs und Kryptowährungen zu den echten, aktuellen Kursen. Echtes Geld ist nie im Spiel.
 
 Die App läuft im Browser und lässt sich auf dem Mac (Safari → „Zum Dock hinzufügen“) und auf dem iPad (Safari → Teilen → „Zum Home-Bildschirm“) wie eine eigene App installieren.
 
 ## Daten
 
-- **Kurse:** [Finnhub](https://finnhub.io) (Echtzeit, US-Börse, kostenloser Schlüssel). Jeder Kurs zeigt seine Uhrzeit. Wenn kein aktueller Kurs da ist, zeigt die App das an und erfindet keinen Kurs.
-- **Kursverläufe/Charts (optional):** [Twelve Data](https://twelvedata.com) (kostenloser Schlüssel).
+- **Kurse:** [Finnhub](https://finnhub.io) (Echtzeit, US-Börse, kostenloser Schlüssel). Kryptowährungen kommen in US-Dollar von der Börse Coinbase, ebenfalls über Finnhub, und sind rund um die Uhr handelbar. Jeder Kurs zeigt seine Uhrzeit. Wenn kein aktueller Kurs da ist, zeigt die App das an und erfindet keinen Kurs.
+- **Kursverläufe/Charts (optional):** [Twelve Data](https://twelvedata.com) (kostenloser Schlüssel). Zeiträume 1 Tag bis „Gesamt“ (seit Börsengang); lange Zeiträume werden auf dem Gerät zwischengespeichert, damit das Tageslimit reicht.
 
 ## API-Schlüssel
 

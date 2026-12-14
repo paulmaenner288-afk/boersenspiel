@@ -7,6 +7,10 @@ import { LineChart, allocationBar } from '../charts.js';
 import * as api from '../api.js';
 import { avatar, labelInfo, emptyState, qNode, infoBtn } from '../ui.js';
 import { orderItem } from './stock.js';
+import { displaySym, isCrypto, unitOf } from '../symbols.js';
+
+// „3,5 Stk.“ bzw. „0,0015 BTC“
+const qtyText = (sym, q) => `${fmtQty(q)} ${isCrypto(sym) ? unitOf(sym) : 'Stk.'}`;
 
 const SLOT_COUNT = 6;
 
@@ -45,7 +49,7 @@ export function render(root) {
     entries.length
       ? el('div', { class: 'list holdings' },
         el('div', { class: 'h-row h-head', 'aria-hidden': 'true' },
-          el('span', {}), el('span', { text: 'Name' }), el('span', { class: 'r', text: 'Stück' }), el('span', { class: 'r', text: 'Kaufkurs (Ø)' }),
+          el('span', {}), el('span', { text: 'Name' }), el('span', { class: 'r', text: 'Menge' }), el('span', { class: 'r', text: 'Kaufkurs (Ø)' }),
           el('span', { class: 'r', text: 'Kurs' }), el('span', { class: 'r', text: 'Aktueller Wert' }), el('span', { class: 'r', text: 'Gewinn/Verlust' })),
         entries.map(([sym, p]) => holdingRow(sym, p)))
       : el('div', { class: 'list' }, emptyState('Dein Depot ist leer', 'Kaufe deinen ersten Wert über die Startseite oder die Suche.',
@@ -71,7 +75,7 @@ export function render(root) {
     const closed = g.orders.filter((o) => o.status === 'failed').slice(-5).reverse();
     if (closed.length) {
       addKids(ordersCard, el('h3', { class: 'small-title', text: 'Nicht ausgeführt' }),
-        el('ul', { class: 'plain-list' }, closed.map((o) => el('li', { class: 'muted small', text: `${o.sym}: ${o.error || 'Fehler'} (${fmtStamp(o.closedAt, { seconds: false })})` }))));
+        el('ul', { class: 'plain-list' }, closed.map((o) => el('li', { class: 'muted small', text: `${displaySym(o.sym)}: ${o.error || 'Fehler'} (${fmtStamp(o.closedAt, { seconds: false })})` }))));
     }
     sections.push(el('div', { class: 'pro-grid' }, allocCard, cmp.node), ordersCard, transactionsCard(g));
   }
@@ -94,7 +98,7 @@ export function render(root) {
       }
       taken.add(slot);
     }
-    const parts = named.map((h) => ({ name: h.sym, sub: h.p.name, value: h.value, color: `var(--series-${g.colorSlots[h.sym]})` }));
+    const parts = named.map((h) => ({ name: displaySym(h.sym), sub: h.p.name, value: h.value, color: `var(--series-${g.colorSlots[h.sym]})` }));
     if (rest.length) parts.push({ name: 'Weitere', sub: `${rest.length} Werte`, value: rest.reduce((s, h) => s + h.value, 0), color: 'var(--series-7)' });
     parts.push({ name: 'Bargeld', sub: '', value: v.cash, color: 'var(--neutral-fill)' });
     setKids(allocCard, 
@@ -122,9 +126,9 @@ function holdingRow(sym, p) {
   const s = positionStats(sym, p);
   return el('a', { class: 'h-row', href: `#/aktie/${encodeURIComponent(sym)}`, dataset: { watch: sym } },
     avatar(sym, p.type),
-    el('div', { class: 'h-name' }, el('div', { class: 'row-title', text: p.name }), el('div', { class: 'row-sub' }, el('span', { class: 'sym', text: sym }), qNode('span', sym, 'stamp', { class: 'stamp' }))),
-    el('div', { class: 'h-meta num' }, `${fmtQty(p.qty)} Stk. · Ø ${fmtPrice(s.avg)} → `, qNode('span', sym, 'price')),
-    el('div', { class: 'h-qty r num' }, fmtQty(p.qty)),
+    el('div', { class: 'h-name' }, el('div', { class: 'row-title', text: p.name }), el('div', { class: 'row-sub' }, el('span', { class: 'sym', text: displaySym(sym) }), qNode('span', sym, 'stamp', { class: 'stamp' }))),
+    el('div', { class: 'h-meta num' }, `${qtyText(sym, p.qty)} · Ø ${fmtPrice(s.avg)} → `, qNode('span', sym, 'price')),
+    el('div', { class: 'h-qty r num' }, isCrypto(sym) ? qtyText(sym, p.qty) : fmtQty(p.qty)),
     el('div', { class: 'h-avg r num' }, fmtPrice(s.avg)),
     el('div', { class: 'h-price r num' }, qNode('span', sym, 'price')),
     qNode('div', sym, 'posval', { class: 'h-val r num strong', dataset: { qty: p.qty } }),
@@ -206,7 +210,7 @@ function transactionsCard(g) {
     setKids(box, ...list.slice(0, shown).map((t) => el('div', { class: 'tx' },
       el('span', { class: `badge badge-${t.side}`, text: t.side === 'buy' ? 'Kauf' : 'Verkauf' }),
       el('div', { class: 'tx-main' },
-        el('div', {}, el('strong', { text: t.sym }), el('span', { class: 'muted', text: ` · ${fmtQty(t.qty)} Stk. zu ${fmtPrice(t.price)}` })),
+        el('div', {}, el('strong', { text: displaySym(t.sym) }), el('span', { class: 'muted', text: ` · ${qtyText(t.sym, t.qty)} zu ${fmtPrice(t.price)}` })),
         el('div', { class: 'muted small', text: `${fmtDateTime(t.t)} Uhr${t.kind !== 'market' ? ` · ${t.kind === 'limit' ? 'Limit' : 'Stop-Loss'}` : ''}${t.fee ? ` · Gebühr ${fmtMoney(t.fee)}` : ''}` }),
       ),
       el('div', { class: 'tx-end r' },

@@ -3,7 +3,8 @@
 import { el, icon, fmtMoney, fmtPct, fmtDate, fmtClock, fmtDateTime, toneOf, berlinDayKey, setKids, addKids } from '../util.js';
 import { game, prefs, setPrefs } from '../store.js';
 import { valuation } from '../trade.js';
-import { POPULAR, info } from '../symbols.js';
+import { POPULAR, POPULAR_CRYPTO, info } from '../symbols.js';
+import { showTab } from './search.js';
 import { LineChart } from '../charts.js';
 import { quoteRow, positionRow, labelInfo, emptyState, marketPill, infoBtn } from '../ui.js';
 import * as api from '../api.js';
@@ -78,7 +79,7 @@ export function render(root) {
         el('li', { text: 'Drücke auf „Kaufen“ und gib einen Betrag ein.' }),
         el('li', { text: 'Verfolge hier, ob du im Plus (grün) oder Minus (rot) bist.' }),
       ),
-      el('p', { class: 'muted small' }, 'Die US-Börse ist von 15:30 bis 22:00 Uhr deutscher Zeit geöffnet. ', infoBtn('zeiten')),
+      el('p', { class: 'muted small' }, 'Die US-Börse ist von 15:30 bis 22:00 Uhr deutscher Zeit geöffnet. Kryptowährungen kannst du rund um die Uhr handeln. ', infoBtn('zeiten')),
     )
     : null;
 
@@ -89,7 +90,7 @@ export function render(root) {
     el('div', { class: 'section-head' }, el('h2', { text: 'Mein Depot' }), positions.length ? el('a', { class: 'link', href: '#/depot' }, 'Details', icon('chevron', { size: 16 })) : null),
     positions.length
       ? el('div', { class: 'list' }, positions.map(([sym, p]) => positionRow(sym, p)))
-      : el('div', { class: 'list' }, emptyState('Noch keine Aktien im Depot', 'Such dir einen Wert aus den beliebten Werten aus oder nutze die Suche.',
+      : el('div', { class: 'list' }, emptyState('Noch nichts im Depot', 'Such dir einen Wert aus den beliebten Werten aus oder nutze die Suche.',
         el('a', { class: 'btn btn-secondary', href: '#/suche' }, icon('search', { size: 18 }), 'Wert suchen'))),
   );
 
@@ -109,10 +110,17 @@ export function render(root) {
     el('div', { class: 'list' }, POPULAR.map((s) => quoteRow(info(s)))),
   );
 
+  // Krypto (rund um die Uhr)
+  const crypto = el('section', {},
+    el('div', { class: 'section-head' }, labelInfo('Krypto', 'krypto', 'h2'),
+      el('a', { class: 'link', href: '#/suche', onclick: () => showTab('crypto') }, 'Alle', icon('chevron', { size: 16 }))),
+    el('div', { class: 'list' }, POPULAR_CRYPTO.map((s) => quoteRow(info(s)))),
+  );
+
   addKids(root, el('div', { class: 'home-grid' },
     el('div', { class: 'col-main' }, hero, tip, depot),
-    el('div', { class: 'col-side' }, watch, popular,
-      el('p', { class: 'muted small source-note' }, 'Kurse: Finnhub (US-Börse, Echtzeit). Alle Zeiten in deutscher Zeit. ', infoBtn('daten'))),
+    el('div', { class: 'col-side' }, watch, popular, crypto,
+      el('p', { class: 'muted small source-note' }, 'Kurse: Finnhub (US-Börse in Echtzeit, Krypto von Coinbase). Alle Zeiten in deutscher Zeit. ', infoBtn('daten'))),
   ));
 
   update();

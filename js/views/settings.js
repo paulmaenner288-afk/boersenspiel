@@ -114,7 +114,7 @@ export function render(root, { version }) {
       segmented([{ value: 'queue', label: 'Vormerken' }, { value: 'instant', label: 'Sofort zum letzten Kurs' }], rules.closedMarket, (v) => setRules({ closedMarket: v }), { label: 'Handel bei geschlossener Börse' }),
     ),
     el('div', { class: 'setting' },
-      el('div', {}, el('div', { class: 'setting-title' }, labelInfo('Bruchstücke erlauben', 'bruch')), el('div', { class: 'muted small', text: 'Auch Teile einer Aktie kaufen, z. B. 0,25 Stück.' })),
+      el('div', {}, el('div', { class: 'setting-title' }, labelInfo('Bruchstücke erlauben', 'bruch')), el('div', { class: 'muted small', text: 'Auch Teile einer Aktie kaufen, z. B. 0,25 Stück. Krypto geht immer in Bruchteilen (z. B. 0,0015 BTC).' })),
       toggle({ checked: rules.fractional !== false, label: 'Bruchstücke erlauben', onChange: (v) => setRules({ fractional: v }) }),
     ),
   );
@@ -209,7 +209,7 @@ export function render(root, { version }) {
     const st = api.getStatus();
     setKids(statusBox, 
       el('div', { text: `Finnhub: ${u.finnhubLastMinute} von max. ${api.FINNHUB_PER_MINUTE} Abrufen in der letzten Minute (Limit 60).` }),
-      el('div', { text: `Live-Verbindung: ${st.live.code === 'ok' ? 'verbunden' : st.live.code === 'connecting' ? 'verbindet …' : market.isRegular() ? 'bereit – startet, sobald Kurse angezeigt werden' : 'aus (nur während der regulären Börsenzeit aktiv)'}` }),
+      el('div', { text: `Live-Verbindung: ${st.live.code === 'ok' ? 'verbunden' : st.live.code === 'connecting' ? 'verbindet …' : market.isRegular() ? 'bereit – startet, sobald Kurse angezeigt werden' : 'aus (läuft während der US-Börsenzeit, für Krypto rund um die Uhr)'}` }),
       el('div', { text: `Twelve Data heute: ${u.twelveToday} von ${api.TWELVE_PER_DAY} Abrufen.` }),
     );
   }

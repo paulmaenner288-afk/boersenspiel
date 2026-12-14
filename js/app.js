@@ -5,6 +5,7 @@ import * as api from './api.js';
 import * as market from './market.js';
 import { game, prefs, setPrefs, hasGame } from './store.js';
 import * as trade from './trade.js';
+import { isCrypto } from './symbols.js';
 import { updateQuoteNodes, updateAllMarketPills, toast, marketPill } from './ui.js';
 import * as home from './views/home.js';
 import * as search from './views/search.js';
@@ -13,7 +14,7 @@ import * as depot from './views/depot.js';
 import * as settings from './views/settings.js';
 import * as onboarding from './views/onboarding.js';
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 
 const ROUTES = [
   { re: /^#?\/?$/, name: 'home', view: home, nav: 'home' },
@@ -139,24 +140,26 @@ function tick() {
     want.set(sym, { prio: Math.max(prio, c?.prio ?? 0), ttl: Math.min(ttl, c?.ttl ?? Infinity) });
   };
   const closedTTL = sess.state === 'closed' ? 10 * 60e3 : 2 * 60e3;
-  const visTTL = regular ? (liveOk ? 45e3 : 15e3) : closedTTL;
-  for (const sym of visible.keys()) add(sym, 30, visTTL);
+  // Krypto wird rund um die Uhr gehandelt – dort gilt immer der Takt wie bei offener Börse.
+  const open = (sym) => regular || isCrypto(sym);
+  for (const sym of visible.keys()) add(sym, 30, open(sym) ? (liveOk ? 45e3 : 15e3) : closedTTL);
   if (game) {
-    const bgTTL = regular ? (liveOk ? 90e3 : 60e3) : 15 * 60e3;
-    for (const sym of Object.keys(game.positions)) add(sym, 20, bgTTL);
-    for (const o of trade.openOrders(game)) add(o.sym, 25, regular ? (liveOk ? 45e3 : 20e3) : 15 * 60e3);
+    for (const sym of Object.keys(game.positions)) add(sym, 20, open(sym) ? (liveOk ? 90e3 : 60e3) : 15 * 60e3);
+    for (const o of trade.openOrders(game)) add(o.sym, 25, open(o.sym) ? (liveOk ? 45e3 : 20e3) : 15 * 60e3);
     add('SPY', 10, regular ? 120e3 : 15 * 60e3);
   }
   for (const [sym, { prio, ttl }] of want) {
     if (api.isFetching(sym)) continue;
     const err = api.quoteError(sym);
-    if (err && now - err.at < (err.code === 'nodata' ? 10 * 60e3 : 20e3)) continue;
+    // „Kein Kurs“: bei Aktien selten vorübergehend (10 min Pause), bei Krypto oft nur kurz (1 min)
+    if (err && now - err.at < (err.code === 'nodata' ? (isCrypto(sym) ? 60e3 : 10 * 60e3) : 20e3)) continue;
     const q = api.getQuote(sym);
     if (!q || q.restored || now - q.fetchedAt > ttl) api.fetchQuote(sym, { priority: prio }).catch(() => {});
   }
-  // Live-Verbindung nur während der regulären Handelszeit (dann gibt es Abschlüsse)
-  if (regular) {
-    api.live.setSymbols([...want.entries()].sort((a, b) => b[1].prio - a[1].prio).map(([s]) => s));
+  // Live-Verbindung nur, wenn es Abschlüsse gibt: Aktien während der regulären Handelszeit, Krypto immer
+  const liveSyms = [...want.entries()].filter(([s]) => open(s)).sort((a, b) => b[1].prio - a[1].prio).map(([s]) => s);
+  if (liveSyms.length) {
+    api.live.setSymbols(liveSyms);
     api.live.start();
   } else if (api.live.connected || api.getStatus().live.code !== 'off') {
     api.live.stop();
@@ -166,7 +169,7 @@ function tick() {
   // Logos für Depot-Werte einmal laden (niedrige Priorität)
   if (game) {
     for (const [sym, p] of Object.entries(game.positions)) {
-      if (p.type !== 'etf' && !api.getProfile(sym)) api.fetchProfile(sym, { priority: 1 }).catch(() => {});
+      if (p.type === 'stock' && !isCrypto(sym) && !api.getProfile(sym)) api.fetchProfile(sym, { priority: 1 }).catch(() => {});
     }
   }
   trade.snapshot();

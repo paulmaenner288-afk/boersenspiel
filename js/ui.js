@@ -1,10 +1,10 @@
 // Wiederverwendbare Oberflächen-Bausteine: Fenster (Sheets), Hinweise, Info-Symbole, Kurszeilen.
 
-import { el, icon, fmtMoney, fmtPrice, fmtPct, fmtStamp, fmtQty, toneOf, setKids, addKids } from './util.js';
+import { el, icon, fmtMoney, fmtPrice, fmtPct, fmtStamp, fmtQty, fmtClock, toneOf, setKids, addKids } from './util.js';
 import { HELP } from './help.js';
 import * as api from './api.js';
 import * as market from './market.js';
-import { typeLabel } from './symbols.js';
+import { typeLabel, isCrypto, cryptoCode, displaySym } from './symbols.js';
 
 // ---------------- Sheets / Dialoge ----------------
 let openCount = 0;
@@ -141,6 +141,26 @@ export function updateAllMarketPills() {
   document.querySelectorAll('[data-mkt]').forEach(updateMarketPill);
 }
 
+// Krypto hat keine Börsenzeiten
+export function cryptoPill() {
+  return el('div', { class: 'mkt mkt-crypto', role: 'status', title: 'Kryptowährungen werden rund um die Uhr gehandelt – auch nachts und am Wochenende.' },
+    el('span', { class: 'dot', 'aria-hidden': 'true' }),
+    el('span', { class: 'mkt-label', text: 'Krypto: rund um die Uhr handelbar' }),
+  );
+}
+
+// Tagesbeginn bei Krypto: 0:00 Uhr UTC (in Deutschland 1:00 bzw. im Sommer 2:00 Uhr)
+export function cryptoDayStart(now = Date.now()) {
+  const d = new Date(now);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+}
+export function fmtClockStart() {
+  return fmtClock(cryptoDayStart(), false);
+}
+export function changeLabel(sym) {
+  return isCrypto(sym) ? `seit ${fmtClock(cryptoDayStart(), false)} Uhr` : 'heute';
+}
+
 // ---------------- Kursanzeigen (werden live aktualisiert) ----------------
 // Elemente mit data-q (Symbol) und data-k (Art) werden bei neuen Kursen automatisch aktualisiert.
 export function qNode(tag, sym, kind, extra = {}) {
@@ -177,14 +197,14 @@ function renderQNode(n) {
       const tone = c ? toneOf(c.abs) : 'flat';
       n.className = `chg chg-${tone}`;
       n.textContent = c ? `${tone === 'up' ? '▲' : tone === 'down' ? '▼' : ''} ${fmtPct(c.pct)}`.trim() : '–';
-      n.setAttribute('aria-label', c ? `Heute ${fmtPct(c.pct)}` : 'Keine Tagesveränderung');
+      n.setAttribute('aria-label', c ? `${isCrypto(sym) ? changeLabel(sym) : 'Heute'} ${fmtPct(c.pct)}` : 'Keine Tagesveränderung');
       break;
     }
     case 'chgabs': {
       const c = api.changeOf(q);
       const tone = c ? toneOf(c.abs) : 'flat';
       n.className = `chg-line tone-${tone}`;
-      n.textContent = c ? `${tone === 'up' ? '▲' : tone === 'down' ? '▼' : ''} ${fmtPrice(c.abs, { sign: true })} (${fmtPct(c.pct)}) heute` : '';
+      n.textContent = c ? `${tone === 'up' ? '▲' : tone === 'down' ? '▼' : ''} ${fmtPrice(c.abs, { sign: true, ref: q.price })} (${fmtPct(c.pct)}) ${changeLabel(sym)}` : '';
       break;
     }
     case 'stamp': {
@@ -238,8 +258,9 @@ export function stampParts(q, err) {
 // ---------------- Logos / Avatare ----------------
 export function avatar(sym, type) {
   const prof = api.getProfile(sym);
-  const box = el('div', { class: `avatar ${type === 'etf' ? 'avatar-etf' : ''}`, 'aria-hidden': 'true' });
-  const letters = el('span', { text: sym.replace(/[^A-Z0-9]/g, '').slice(0, 4) });
+  const crypto = type === 'crypto' || isCrypto(sym);
+  const box = el('div', { class: `avatar ${crypto ? 'avatar-crypto' : type === 'etf' ? 'avatar-etf' : ''}`, 'aria-hidden': 'true' });
+  const letters = el('span', { text: (crypto ? cryptoCode(sym) : sym).replace(/[^A-Z0-9]/g, '').slice(0, 4) });
   if (prof?.logo) {
     const img = el('img', { src: prof.logo, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' });
     img.addEventListener('error', () => img.replaceWith(letters));
@@ -251,7 +272,7 @@ export function avatar(sym, type) {
 }
 
 export function typeBadge(type) {
-  return el('span', { class: `badge ${type === 'etf' ? 'badge-etf' : ''}`, text: typeLabel(type) });
+  return el('span', { class: `badge ${type === 'etf' ? 'badge-etf' : type === 'crypto' ? 'badge-crypto' : ''}`, text: typeLabel(type) });
 }
 
 // Zeile für einen Wert in Listen (Kurs + Tagesveränderung + Stand)
@@ -260,7 +281,7 @@ export function quoteRow({ sym, name, type }) {
     avatar(sym, type),
     el('div', { class: 'row-main' },
       el('div', { class: 'row-title', text: name }),
-      el('div', { class: 'row-sub' }, el('span', { class: 'sym', text: sym }), type === 'etf' ? typeBadge('etf') : null),
+      el('div', { class: 'row-sub' }, el('span', { class: 'sym', text: displaySym(sym) }), type === 'etf' || type === 'crypto' ? typeBadge(type) : null),
     ),
     el('div', { class: 'row-end' },
       qNode('div', sym, 'price', { class: 'price num' }),
@@ -276,7 +297,7 @@ export function positionRow(sym, p) {
     avatar(sym, p.type),
     el('div', { class: 'row-main' },
       el('div', { class: 'row-title', text: p.name }),
-      el('div', { class: 'row-sub' }, el('span', { class: 'sym', text: sym }), el('span', { text: ` · ${fmtQty(p.qty)} Stk.` })),
+      el('div', { class: 'row-sub' }, el('span', { class: 'sym', text: displaySym(sym) }), el('span', { text: ` · ${fmtQty(p.qty)} ${isCrypto(sym) ? cryptoCode(sym) : 'Stk.'}` })),
     ),
     el('div', { class: 'row-end' },
       qNode('div', sym, 'posval', { class: 'price num', dataset: { qty: p.qty } }),

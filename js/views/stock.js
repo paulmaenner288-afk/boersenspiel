@@ -3,11 +3,11 @@
 import { el, icon, fmtMoney, fmtPrice, fmtPct, fmtQty, fmtClock, fmtDate, fmtDateTime, fmtCompact, toneOf, fmtStamp, setKids, addKids } from '../util.js';
 import { game, prefs, setPrefs, toggleWatch } from '../store.js';
 import { positionStats, openOrders, cancelOrder } from '../trade.js';
-import { info, typeLabel } from '../symbols.js';
+import { info, typeLabel, typeTopic, isCrypto, displaySym, unitOf, CRYPTO_ABOUT } from '../symbols.js';
 import { LineChart } from '../charts.js';
 import * as api from '../api.js';
 import * as market from '../market.js';
-import { qNode, avatar, labelInfo, infoBtn, marketPill, segmented, toast, confirmDialog, stampParts } from '../ui.js';
+import { qNode, avatar, labelInfo, infoBtn, marketPill, cryptoPill, typeBadge, segmented, toast, confirmDialog, fmtClockStart } from '../ui.js';
 import { openOrderSheet } from './order.js';
 
 const SYM_RE = /^[A-Z0-9.\-]{1,12}$/;
@@ -24,6 +24,8 @@ export function render(root, { params }) {
   const profile = api.getProfile(sym);
   const name = pos?.name || (meta.name !== sym ? meta.name : profile?.name) || sym;
   const type = meta.type;
+  const crypto = type === 'crypto';
+  const shown = displaySym(sym);
   const pro = prefs.pro;
   const disposers = [];
 
@@ -35,7 +37,7 @@ export function render(root, { params }) {
       'aria-pressed': String(g.watchlist.includes(sym)), 'aria-label': 'Zur Watchlist',
       onclick: () => {
         const onNow = toggleWatch(sym);
-        toast(onNow ? `${sym} ist jetzt auf deiner Watchlist.` : `${sym} wurde von der Watchlist entfernt.`, 'info', 2500);
+        toast(onNow ? `${shown} ist jetzt auf deiner Watchlist.` : `${shown} wurde von der Watchlist entfernt.`, 'info', 2500);
       },
     }, icon('star', { size: 22 }))
     : null;
@@ -51,13 +53,13 @@ export function render(root, { params }) {
       avatar(sym, type),
       el('div', { class: 'stock-name' },
         el('h1', { text: name }),
-        el('div', { class: 'row-sub' }, el('span', { class: 'sym', text: sym }), el('span', { class: `badge ${type === 'etf' ? 'badge-etf' : ''}`, text: typeLabel(type) }), infoBtn(type === 'etf' ? 'etf' : 'aktie')),
+        el('div', { class: 'row-sub' }, el('span', { class: 'sym', text: shown }), typeBadge(type), infoBtn(typeTopic(type))),
       ),
       watchBtn,
     ),
     priceBig, hoverInfo, chgLine,
     el('div', { class: 'stamp-row' }, stamp, infoBtn('stand')),
-    el('div', { class: 'mkt-row' }, marketPill({ long: true }), infoBtn('zeiten')),
+    el('div', { class: 'mkt-row' }, crypto ? cryptoPill() : marketPill({ long: true }), infoBtn(crypto ? 'krypto-zeiten' : 'zeiten')),
     errBox,
   );
 
@@ -68,34 +70,57 @@ export function render(root, { params }) {
   const chartHost = el('div', { class: 'chart-host' });
   const chartMsg = el('div', { class: 'chart-msg', hidden: true });
   const chartFoot = el('div', { class: 'chart-foot muted small' });
-  let range = pro ? (api.RANGES[prefs.chartRange] ? prefs.chartRange : '1T') : '1M';
+  let range = api.RANGES[prefs.chartRange] ? prefs.chartRange : pro ? '1T' : '1M';
+  // Zeitpunkt eines Chart-Punkts beschreiben (für Hover und Tooltip)
+  const whenText = (t) => {
+    const h = lastHist;
+    if (h?.monthly) return `im ${fmtDate(t, { month: 'long', year: 'numeric' })}`;
+    if (range === '5J' || range === 'Gesamt') return `in der Woche ab ${fmtDate(t)}`;
+    if (range === '1J') return `am ${fmtDate(t)}`;
+    return `am ${fmtDateTime(t)} Uhr`;
+  };
   const chart = new LineChart(chartHost, {
-    height: pro ? 240 : 190,
+    height: pro ? 240 : 200,
     label: `Kursverlauf ${name}`,
     onHover: (p) => {
       if (!p) { hoverInfo.hidden = true; priceBig.classList.remove('is-hover'); return; }
       priceBig.classList.add('is-hover');
       hoverInfo.hidden = false;
-      hoverInfo.textContent = `${fmtPrice(p.v)} am ${range === '1J' ? fmtDate(p.t) : `${fmtDateTime(p.t)} Uhr`}`;
+      hoverInfo.textContent = `${fmtPrice(p.v)} ${whenText(p.t)}`;
     },
   });
   disposers.push(() => chart.destroy());
-  addKids(chartHead, 
-    pro
-      ? segmented(Object.entries(api.RANGES).map(([k, r]) => ({ value: k, label: k })), range, (v) => { range = v; setPrefs({ chartRange: v }); loadChart(); }, { label: 'Zeitraum' })
-      : el('div', { class: 'chart-title' }, labelInfo('Kursverlauf – letzter Monat', 'chart')),
-    pro ? infoBtn('chart') : null,
+  addKids(chartHead,
+    segmented(Object.keys(api.RANGES).map((k) => ({ value: k, label: k })), range, (v) => { range = v; setPrefs({ chartRange: v }, { silent: true }); loadChart(); }, { label: 'Zeitraum' }),
+    infoBtn('chart'),
   );
   addKids(chartCard, chartHead, chartSummary, chartHost, chartMsg, chartFoot);
 
   let lastHist = null;
+  // Liegt der aktuelle Kurs noch in der letzten Kerze (Tag/Woche/Monat)? Dann ersetzt er deren Schlusskurs.
+  function sameBar(t0, t, h) {
+    if (h.monthly) {
+      const a = new Date(t0);
+      const b = new Date(t);
+      return a.getUTCFullYear() === b.getUTCFullYear() && a.getUTCMonth() === b.getUTCMonth();
+    }
+    return t >= t0 && t < t0 + h.bar;
+  }
   function drawHist(h) {
     lastHist = h;
     const q = api.getQuote(sym);
     let pts = h.points.slice();
     let baseline = null;
     let xDomain = null;
-    if (range === '1T') {
+    const live = q && !q.restored ? q : null;
+    if (range === '1T' && crypto) {
+      const now = Date.now();
+      xDomain = [now - 24 * 3600e3, now];
+      if (live && live.t > pts.at(-1).t) pts.push({ t: Math.min(live.t, now), v: live.price });
+      pts = pts.filter((p) => p.t >= xDomain[0]);
+      if (!pts.length) pts = h.points.slice(-1);
+      if (h.prevClose) baseline = { v: h.prevClose, label: `vor 24 Std. ${fmtPrice(h.prevClose)}` };
+    } else if (range === '1T') {
       const [y, m, d] = h.sessionKey.split('-').map(Number);
       const di = market.dayInfo(y, m, d);
       xDomain = [market.nyToUtc(y, m, d, 9, 30), market.nyToUtc(y, m, d, Math.floor(di.closeMin / 60), di.closeMin % 60)];
@@ -103,8 +128,10 @@ export function render(root, { params }) {
       if (qSameDay && q.t > pts.at(-1).t) pts.push({ t: Math.min(q.t, xDomain[1]), v: q.price });
       const pc = qSameDay ? q.prevClose : h.prevClose;
       if (pc) baseline = { v: pc, label: `Vortag ${fmtPrice(pc)}` };
-    } else if (q && !q.restored && q.t > pts.at(-1).t) {
-      pts.push({ t: q.t, v: q.price });
+    } else if (live) {
+      const last = pts.at(-1);
+      if (h.bar && sameBar(last.t, live.t, h)) pts[pts.length - 1] = { t: last.t, v: live.price };
+      else if (live.t > last.t) pts.push({ t: live.t, v: live.price });
     }
     const first = baseline ? baseline.v : pts[0].v;
     const last = pts.at(-1).v;
@@ -116,17 +143,26 @@ export function render(root, { params }) {
       baseline,
       fmtValue: (v) => fmtPrice(v),
       fmtAxis: (v) => (v >= 1000 ? fmtMoney(v, { decimals: 0 }) : fmtPrice(v)),
-      fmtTick: (t) => (range === '1T' ? fmtClock(t, false) : range === '1W' ? fmtDate(t, { weekday: 'short' }) : range === '1M' ? fmtDate(t, { day: '2-digit', month: '2-digit' }) : fmtDate(t, { month: 'short', year: '2-digit' })),
-      fmtTime: (t) => (range === '1J' ? fmtDate(t, { weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric' }) : `${fmtDateTime(t)} Uhr`),
+      fmtTick: (t) => (range === '1T' ? fmtClock(t, false)
+        : range === '1W' ? fmtDate(t, { weekday: 'short' })
+          : range === '1M' ? fmtDate(t, { day: '2-digit', month: '2-digit' })
+            : range === '1J' ? fmtDate(t, { month: 'short', year: '2-digit' })
+              : fmtDate(t, { year: 'numeric' })),
+      fmtTime: (t) => whenText(t).replace(/^(am|im|in der) /, ''),
     });
+    const r = api.RANGES[range];
+    const startedLate = r.days && pts[0].t - (Date.now() - r.days * 864e5) > 14 * 864e5;
     const label = range === '1T'
-      ? (h.sessionKey === market.currentSession().dateKey ? 'heute' : `am ${fmtDate(xDomain[0], { weekday: 'short', day: '2-digit', month: '2-digit' })}`)
-      : `in ${api.RANGES[range].label === '1 Woche' ? 'einer Woche' : api.RANGES[range].label === '1 Monat' ? 'einem Monat' : 'einem Jahr'}`;
+      ? (crypto ? 'in 24 Stunden' : h.sessionKey === market.currentSession().dateKey ? 'heute' : `am ${fmtDate(xDomain[0], { weekday: 'short', day: '2-digit', month: '2-digit' })}`)
+      : range === 'Gesamt' || startedLate
+        ? `seit ${fmtDate(pts[0].t, { month: 'short', year: 'numeric' })}`
+        : { '1W': 'in einer Woche', '1M': 'in einem Monat', '1J': 'in einem Jahr', '5J': 'in 5 Jahren' }[range];
     chartSummary.className = `chart-summary tone-${tone}`;
-    chartSummary.textContent = `${tone === 'up' ? '▲' : tone === 'down' ? '▼' : ''} ${fmtPrice(last - first, { sign: true })} (${fmtPct((last - first) / first)}) ${label}`.trim();
+    chartSummary.textContent = `${tone === 'up' ? '▲' : tone === 'down' ? '▼' : ''} ${fmtPrice(last - first, { sign: true, ref: last })} (${fmtPct((last - first) / first)}) ${label}`.trim();
     chartMsg.hidden = true;
     chartHost.hidden = false;
-    chartFoot.textContent = `Verlauf: Twelve Data · letzter Punkt: aktueller Kurs von Finnhub · geladen ${fmtStamp(h.fetchedAt)}`;
+    const kind = h.monthly ? 'Monatsschlusskurse' : range === '5J' || range === 'Gesamt' ? 'Wochenschlusskurse' : range === '1J' ? 'Tagesschlusskurse' : 'Verlauf';
+    chartFoot.textContent = `${kind}: Twelve Data${crypto ? ' (Börse Coinbase)' : ''} · letzter Punkt: aktueller Kurs ${crypto ? 'von Coinbase über Finnhub' : 'von Finnhub'} · geladen ${fmtStamp(h.fetchedAt)}`;
   }
 
   function chartError(msg, action) {
@@ -172,7 +208,7 @@ export function render(root, { params }) {
     setKids(posCard, 
       el('h2', { class: 'card-title', text: 'Deine Position' }),
       el('div', { class: 'stats' },
-        stat('Stück', fmtQty(p.qty)),
+        stat(crypto ? 'Menge' : 'Stück', crypto ? `${fmtQty(p.qty)} ${unitOf(sym)}` : fmtQty(p.qty)),
         stat(labelInfo('Kaufkurs (Ø)', 'kaufkurs'), fmtPrice(s.avg)),
         stat('Eingesetzt', fmtMoney(p.cost)),
         stat('Aktueller Wert', fmtMoney(s.value)),
@@ -187,7 +223,19 @@ export function render(root, { params }) {
   function renderDay() {
     if (!dayCard) return;
     const q = api.getQuote(sym);
-    setKids(dayCard, 
+    if (crypto) {
+      const start = fmtClockStart();
+      setKids(dayCard,
+        el('h2', { class: 'card-title' }, labelInfo(`Heute (seit ${start} Uhr)`, 'krypto-zeiten')),
+        el('div', { class: 'stats' },
+          stat(`Kurs um ${start} Uhr`, fmtPrice(q?.prevClose ?? q?.open)),
+          stat('Tageshoch', fmtPrice(q?.high)),
+          stat('Tagestief', fmtPrice(q?.low)),
+        ),
+      );
+      return;
+    }
+    setKids(dayCard,
       el('h2', { class: 'card-title', text: 'Handelstag' }),
       el('div', { class: 'stats' },
         stat('Eröffnung', fmtPrice(q?.open)),
@@ -213,6 +261,14 @@ export function render(root, { params }) {
   // Unternehmensinfo
   const aboutCard = el('section', { class: 'card about' });
   function renderAbout(prof) {
+    if (crypto) {
+      setKids(aboutCard,
+        el('h2', { class: 'card-title' }, labelInfo(`Über ${name}`, 'krypto')),
+        el('p', { class: 'muted', text: CRYPTO_ABOUT[sym] || `${name} ist eine Kryptowährung.` }),
+        el('p', { class: 'muted small', text: 'Kurs in US-Dollar von der Krypto-Börse Coinbase. Kryptowährungen schwanken meist viel stärker als Aktien – Gewinne und Verluste von 10 % an einem Tag kommen vor.' }),
+      );
+      return;
+    }
     if (type === 'etf') {
       setKids(aboutCard, 
         el('h2', { class: 'card-title' }, labelInfo('Über diesen ETF', 'etf')),
@@ -256,7 +312,7 @@ export function render(root, { params }) {
   renderOrders();
   renderActions();
   renderAbout(profile);
-  if (type !== 'etf' && !profile) {
+  if (type === 'stock' && !profile) {
     api.fetchProfile(sym).then((p) => { renderAbout(p); }).catch(() => { aboutCard.hidden = true; });
   }
 
@@ -294,18 +350,19 @@ function stat(k, v) {
 export function orderItem(o) {
   const kind = o.kind === 'limit' ? 'Limit' : o.kind === 'stop' ? 'Stop-Loss' : 'Vorgemerkt';
   const side = o.side === 'buy' ? 'Kauf' : 'Verkauf';
+  const unit = unitOf(o.sym);
   const what = o.kind === 'market'
-    ? (o.mode === 'amount' ? `für ${fmtMoney(o.value)}` : `${fmtQty(o.qty)} Stück`)
-    : `${fmtQty(o.qty)} Stück ${o.kind === 'stop' ? 'bei ≤' : o.side === 'buy' ? 'bei ≤' : 'bei ≥'} ${fmtPrice(o.limit)}`;
+    ? (o.mode === 'amount' ? `für ${fmtMoney(o.value)}` : `${fmtQty(o.qty)} ${unit}`)
+    : `${fmtQty(o.qty)} ${unit} ${o.kind === 'stop' ? 'bei ≤' : o.side === 'buy' ? 'bei ≤' : 'bei ≥'} ${fmtPrice(o.limit)}`;
   return el('div', { class: 'order-item' },
     el('div', {},
-      el('div', { class: 'order-title' }, el('span', { class: `badge badge-${o.side}`, text: side }), el('strong', { text: ` ${o.sym} ` }), el('span', { class: 'muted', text: kind })),
+      el('div', { class: 'order-title' }, el('span', { class: `badge badge-${o.side}`, text: side }), el('strong', { text: ` ${displaySym(o.sym)} ` }), el('span', { class: 'muted', text: kind })),
       el('div', { class: 'muted small', text: `${what} · seit ${fmtStamp(o.createdAt, { seconds: false })}` }),
     ),
     el('button', {
       class: 'btn btn-secondary btn-small', type: 'button',
       onclick: async () => {
-        if (await confirmDialog({ title: 'Order löschen?', text: `${side} ${o.sym} (${kind}) wird gelöscht.`, confirm: 'Löschen', danger: true })) {
+        if (await confirmDialog({ title: 'Order löschen?', text: `${side} ${displaySym(o.sym)} (${kind}) wird gelöscht.`, confirm: 'Löschen', danger: true })) {
           cancelOrder(o.id);
           toast('Order gelöscht.', 'info', 2500);
         }

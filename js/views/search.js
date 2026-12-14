@@ -1,32 +1,56 @@
-// Suche nach US-Aktien und US-ETFs (Finnhub-Symbolsuche).
+// Suche nach US-Aktien, US-ETFs (Finnhub-Symbolsuche) und Kryptowährungen; Stöbern nach Kategorien.
 
 import { el, icon, debounce, setKids, addKids } from '../util.js';
 import * as api from '../api.js';
-import { POPULAR, MORE_STOCKS, MORE_ETFS, info, rememberMeta, localSearch } from '../symbols.js';
-import { quoteRow, avatar, typeBadge, emptyState, labelInfo } from '../ui.js';
+import { POPULAR, MORE_STOCKS, ETF_CATEGORIES, CRYPTO, info, rememberMeta, localSearch, displaySym } from '../symbols.js';
+import { quoteRow, avatar, typeBadge, emptyState, labelInfo, segmented, infoBtn } from '../ui.js';
 
 let lastQuery = '';
+let lastTab = 'stock';
+
+// Von außen (z. B. Startseite „Krypto → Alle“) eine Kategorie vorwählen
+export function showTab(tab) {
+  lastTab = tab;
+  lastQuery = '';
+}
 
 export function render(root, { observe }) {
   const input = el('input', {
     // Kein „Name“ im Hinweistext: Safari hält das Feld sonst für ein Namensfeld und schlägt Kontakte vor.
-    class: 'input search-input', type: 'search', placeholder: 'Aktie oder ETF, z. B. Coca-Cola oder KO',
-    'aria-label': 'Aktie oder ETF suchen', name: 'wertpapier-suche', id: 'wertpapier-suche',
+    class: 'input search-input', type: 'search', placeholder: 'Aktie, ETF oder Krypto, z. B. Coca-Cola oder Bitcoin',
+    'aria-label': 'Aktie, ETF oder Kryptowährung suchen', name: 'wertpapier-suche', id: 'wertpapier-suche',
     autocomplete: 'off', autocorrect: 'off', autocapitalize: 'off', spellcheck: 'false',
     enterkeyhint: 'search', value: lastQuery,
   });
   const results = el('div', { class: 'search-results', 'aria-live': 'polite' });
+  // Stöbern: Aktien | ETFs (nach Kategorien) | Krypto
+  const browseBody = el('div', { class: 'browse-body' });
   const browse = el('div', { class: 'browse' },
-    section('Beliebte Aktien', [...POPULAR.filter((s) => info(s).type === 'stock'), ...MORE_STOCKS], 'aktie'),
-    section('Beliebte ETFs', [...POPULAR.filter((s) => info(s).type === 'etf'), ...MORE_ETFS], 'etf'),
+    el('div', { class: 'browse-tabs' },
+      segmented([{ value: 'stock', label: 'Aktien' }, { value: 'etf', label: 'ETFs' }, { value: 'crypto', label: 'Krypto' }], lastTab,
+        (v) => { lastTab = v; fillBrowse(); }, { label: 'Kategorie' })),
+    browseBody,
   );
 
-  function section(title, syms, topic) {
+  function section(title, syms, topic, note) {
     return el('section', {},
-      el('div', { class: 'section-head' }, labelInfo(title, topic, 'h2')),
+      el('div', { class: 'section-head' }, topic ? labelInfo(title, topic, 'h2') : el('h2', { text: title })),
+      note ? el('p', { class: 'muted small section-note', text: note }) : null,
       el('div', { class: 'list' }, syms.map((s) => quoteRow(info(s)))),
     );
   }
+
+  function fillBrowse() {
+    if (lastTab === 'etf') {
+      setKids(browseBody, ...ETF_CATEGORIES.map((c) => section(c.title, c.syms, c.topic, c.note)));
+    } else if (lastTab === 'crypto') {
+      setKids(browseBody, section('Kryptowährungen', CRYPTO, 'krypto', 'Echte Kurse in US-Dollar von der Börse Coinbase. Handel rund um die Uhr, auch Bruchteile wie 0,0015 BTC.'));
+    } else {
+      setKids(browseBody, section('Beliebte Aktien', [...POPULAR.filter((s) => info(s).type === 'stock'), ...MORE_STOCKS], 'aktie'));
+    }
+    observe();
+  }
+  fillBrowse();
 
   let seq = 0;
   const run = debounce(async () => {
@@ -56,7 +80,7 @@ export function render(root, { observe }) {
       const seen = new Set(local.map((r) => r.sym));
       const list = [...local, ...remote.filter((r) => !seen.has(r.sym))];
       if (!list.length) {
-        setKids(results, el('div', { class: 'list' }, emptyState('Nichts gefunden', 'Im Gratis-Tarif von Finnhub gibt es nur US-Aktien und US-ETFs. Versuche es mit dem englischen Namen oder dem Börsenkürzel (z. B. KO für Coca-Cola).')));
+        setKids(results, el('div', { class: 'list' }, emptyState('Nichts gefunden', 'Im Gratis-Tarif von Finnhub gibt es nur US-Aktien, US-ETFs und die Kryptowährungen unter „Krypto“. Versuche es mit dem englischen Namen oder dem Börsenkürzel (z. B. KO für Coca-Cola).')));
         return;
       }
       show(list);
@@ -76,7 +100,7 @@ export function render(root, { observe }) {
     avatar(r.sym, meta.type),
     el('div', { class: 'row-main' },
       el('div', { class: 'row-title', text: meta.name }),
-      el('div', { class: 'row-sub' }, el('span', { class: 'sym', text: r.sym }), typeBadge(meta.type)),
+      el('div', { class: 'row-sub' }, el('span', { class: 'sym', text: displaySym(r.sym) }), typeBadge(meta.type)),
     ),
     el('div', { class: 'row-end' }, icon('chevron', { size: 18, cls: 'muted' })));
   }

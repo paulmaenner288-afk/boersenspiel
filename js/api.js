@@ -3,6 +3,15 @@
 
 import { emit, lsGet, lsSet } from './util.js';
 import * as market from './market.js';
+import { isCrypto, cryptoCode } from './symbols.js';
+
+// Krypto: intern „BTC-USD“, bei Finnhub die Börse Coinbase („COINBASE:BTC-USD“), bei Twelve Data „BTC/USD“.
+export function fhSymbol(sym) {
+  return isCrypto(sym) ? `COINBASE:${sym}` : sym;
+}
+function fromFh(s) {
+  return String(s || '').replace(/^COINBASE:/, '');
+}
 
 const FH = 'https://finnhub.io/api/v1';
 const FH_WS = 'wss://ws.finnhub.io';
@@ -263,8 +272,9 @@ export function changeOf(q) {
   return { abs, pct: abs / q.prevClose };
 }
 
-function normalizeQuote(sym, d) {
+export function normalizeQuote(sym, d, now = Date.now()) {
   if (!d || typeof d.c !== 'number' || !Number.isFinite(d.c) || d.c <= 0 || !d.t) return null;
+  const crypto = isCrypto(sym);
   return {
     sym,
     price: d.c,
@@ -272,8 +282,11 @@ function normalizeQuote(sym, d) {
     open: d.o > 0 ? d.o : null,
     high: d.h > 0 ? d.h : null,
     low: d.l > 0 ? d.l : null,
-    t: d.t * 1000,
-    fetchedAt: Date.now(),
+    // Bei Krypto liefert Coinbase als „t“ nur den Tagesbeginn (00:00 UTC). Der Kurs „c“ ist aber
+    // der aktuelle – maßgeblich ist daher der Abrufzeitpunkt.
+    t: crypto ? now : d.t * 1000,
+    dayStart: crypto ? d.t * 1000 : null,
+    fetchedAt: now,
     source: 'rest',
     restored: false,
   };
@@ -282,18 +295,22 @@ function normalizeQuote(sym, d) {
 function mergeQuote(q) {
   const cur = quotes.get(q.sym);
   // Ein neuerer Live-Handel (WebSocket) hat Vorrang vor einem älteren REST-Kurs.
-  if (cur && cur.source === 'live' && cur.t > q.t) {
+  // Krypto: REST-Zeit ist die Uhr dieses Geräts, deshalb zählt dort „vor höchstens 5 s live empfangen“.
+  const liveNewer = cur && cur.source === 'live' && !cur.restored
+    && (isCrypto(q.sym) ? Date.now() - (cur.liveAt || 0) < 5000 : cur.t > q.t);
+  if (liveNewer) {
     quotes.set(q.sym, {
       ...q,
       price: cur.price,
       t: cur.t,
       source: 'live',
       liveAt: cur.liveAt,
+      tradeT: cur.tradeT,
       high: Math.max(q.high ?? cur.price, cur.price),
       low: Math.min(q.low ?? cur.price, cur.price),
     });
   } else {
-    quotes.set(q.sym, cur?.liveAt ? { ...q, liveAt: cur.liveAt } : q);
+    quotes.set(q.sym, cur?.liveAt ? { ...q, liveAt: cur.liveAt, tradeT: cur.tradeT } : q);
   }
   persistQuotes();
   queueEmit(q.sym);
@@ -310,11 +327,13 @@ export function quoteError(sym) {
 export function fetchQuote(sym, { priority = 0, fresh = false } = {}) {
   sym = String(sym).toUpperCase();
   if (!fresh && quoteInflight.has(sym)) return quoteInflight.get(sym);
-  const p = fhGet('/quote', { symbol: sym }, { priority })
+  const p = fhGet('/quote', { symbol: fhSymbol(sym) }, { priority })
     .then((d) => {
       const q = normalizeQuote(sym, d);
       if (!q) {
-        throw new ApiError('nodata', `Für „${sym}“ liefert Finnhub keinen Kurs. Im Gratis-Tarif gibt es nur US-Aktien und US-ETFs.`, 'finnhub');
+        throw new ApiError('nodata', isCrypto(sym)
+          ? `Für ${cryptoCode(sym)} gibt es gerade keinen Kurs von der Krypto-Börse Coinbase.`
+          : `Für „${sym}“ liefert Finnhub keinen Kurs. Im Gratis-Tarif gibt es nur US-Aktien, US-ETFs und die Kryptowährungen aus der Liste.`, 'finnhub');
       }
       quoteErrors.delete(sym);
       return mergeQuote(q);
@@ -417,13 +436,13 @@ class LiveStream {
     if (!ws || ws.readyState !== 1) return;
     for (const s of [...this.subs]) {
       if (!this.want.has(s)) {
-        ws.send(JSON.stringify({ type: 'unsubscribe', symbol: s }));
+        ws.send(JSON.stringify({ type: 'unsubscribe', symbol: fhSymbol(s) }));
         this.subs.delete(s);
       }
     }
     for (const s of this.want) {
       if (!this.subs.has(s)) {
-        ws.send(JSON.stringify({ type: 'subscribe', symbol: s }));
+        ws.send(JSON.stringify({ type: 'subscribe', symbol: fhSymbol(s) }));
         this.subs.add(s);
       }
     }
@@ -433,8 +452,9 @@ class LiveStream {
     try { msg = JSON.parse(raw); } catch { return; }
     if (msg.type === 'trade' && Array.isArray(msg.data)) {
       const latest = new Map();
-      for (const tr of msg.data) {
-        if (!acceptTrade(tr)) continue;
+      for (const raw of msg.data) {
+        if (!acceptTrade(raw)) continue;
+        const tr = { ...raw, s: fromFh(raw.s) };
         const cur = latest.get(tr.s);
         if (!cur || tr.t >= cur.t) latest.set(tr.s, tr);
       }
@@ -451,17 +471,21 @@ function acceptTrade(tr) {
 }
 
 function applyTrade(tr) {
-  // Außerhalb der regulären Handelszeit gilt der offizielle Kurs aus /quote.
-  if (!market.isRegular(tr.t)) return;
+  const crypto = isCrypto(tr.s);
+  // Aktien: außerhalb der regulären Handelszeit gilt der offizielle Kurs aus /quote.
+  // Krypto wird rund um die Uhr gehandelt.
+  if (!crypto && !market.isRegular(tr.t)) return;
   if (Math.abs(Date.now() - tr.t) > 10 * 60e3) return; // verspätete Meldung ignorieren
   const cur = quotes.get(tr.s);
   if (!cur || cur.restored) return; // erst nach einem echten REST-Kurs (für Vortag/Tagesdaten)
-  if (cur.t && tr.t < cur.t) return;
+  // Nur neuere Abschlüsse übernehmen (Krypto: Vergleich mit dem letzten Abschluss, da die REST-Zeit die Geräteuhr ist)
+  if (crypto ? tr.t < (cur.tradeT || 0) : cur.t && tr.t < cur.t) return;
   live.lastTradeAt = Date.now();
   quotes.set(tr.s, {
     ...cur,
     price: tr.p,
     t: tr.t,
+    tradeT: tr.t,
     high: cur.high != null ? Math.max(cur.high, tr.p) : cur.high,
     low: cur.low != null ? Math.min(cur.low, tr.p) : cur.low,
     liveAt: Date.now(),
@@ -620,21 +644,50 @@ export async function testTwelveKey(key) {
   return d;
 }
 
+// Zeiträume der Charts. Ein Abruf kostet bei Twelve Data immer 1 von 800 Tages-Abrufen –
+// lange Zeiträume ändern sich langsam und werden deshalb länger zwischengespeichert.
+// bar: Länge einer Kerze in ms bei Tages-/Wochen-/Monatswerten (Zeitpunkt = Beginn der Kerze).
 export const RANGES = {
-  '1T': { label: '1 Tag', interval: '5min', size: 160, stepMs: 5 * 60e3, ttlOpen: 2 * 60e3, ttlClosed: 30 * 60e3 },
-  '1W': { label: '1 Woche', interval: '30min', size: 120, stepMs: 30 * 60e3, ttlOpen: 15 * 60e3, ttlClosed: 2 * 3600e3, days: 7 },
-  '1M': { label: '1 Monat', interval: '1h', size: 180, stepMs: 3600e3, ttlOpen: 60 * 60e3, ttlClosed: 6 * 3600e3, days: 31 },
-  '1J': { label: '1 Jahr', interval: '1day', size: 260, stepMs: 0, ttlOpen: 6 * 3600e3, ttlClosed: 12 * 3600e3, days: 366 },
+  '1T': { label: '1 Tag', interval: '5min', size: 160, stepMs: 5 * 60e3, ttlOpen: 2 * 60e3, ttlClosed: 30 * 60e3,
+    crypto: { size: 300 } },
+  '1W': { label: '1 Woche', interval: '30min', size: 120, stepMs: 30 * 60e3, ttlOpen: 15 * 60e3, ttlClosed: 2 * 3600e3, days: 7,
+    crypto: { interval: '1h', size: 170, stepMs: 3600e3 } },
+  '1M': { label: '1 Monat', interval: '1h', size: 180, stepMs: 3600e3, ttlOpen: 60 * 60e3, ttlClosed: 6 * 3600e3, days: 31,
+    crypto: { interval: '4h', size: 190, stepMs: 4 * 3600e3 } },
+  '1J': { label: '1 Jahr', interval: '1day', size: 260, bar: 864e5, ttlOpen: 6 * 3600e3, ttlClosed: 12 * 3600e3, days: 366,
+    crypto: { size: 370 } },
+  '5J': { label: '5 Jahre', interval: '1week', size: 262, bar: 7 * 864e5, ttlOpen: 12 * 3600e3, ttlClosed: 24 * 3600e3, days: 5 * 365 + 2 },
+  // Gesamt: alle Wochenkurse seit Börsengang (1 Abruf), bei mehr als 10 Jahren zu Monatswerten zusammengefasst
+  Gesamt: { label: 'Gesamt', interval: '1week', size: 5000, bar: 7 * 864e5, ttlOpen: 24 * 3600e3, ttlClosed: 24 * 3600e3, all: true },
 };
+
+export function rangeFor(sym, range) {
+  const r = RANGES[range];
+  return r && isCrypto(sym) && r.crypto ? { ...r, ...r.crypto } : r;
+}
 
 let histCache = lsGet(HIST_LS, {}) || {};
 const histInflight = new Map();
 
-function parseTdTime(s, stepMs) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(s);
+// Zeitangabe von Twelve Data (timezone=UTC) in ms umrechnen.
+// Mit Uhrzeit: Kerzen-Ende. Nur Datum: Beginn des Handelstags (Aktien 9:30 New York, Krypto 0:00 UTC).
+export function parseTdTime(s, stepMs = 0, crypto = false) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(String(s || ''));
   if (!m) return NaN;
-  if (m[4] == null) return market.nyToUtc(+m[1], +m[2], +m[3], 16, 0); // Tageskurs = Schlusskurs 16:00 NY
-  return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)) + stepMs; // Kerzen-Ende
+  if (m[4] == null) return crypto ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : market.nyToUtc(+m[1], +m[2], +m[3], 9, 30);
+  return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)) + stepMs;
+}
+
+// Wochenkurse zu Monatskursen zusammenfassen (Schlusskurs = letzte Woche, die im Monat beginnt)
+export function toMonthly(pts) {
+  const out = [];
+  for (const p of pts) {
+    const d = new Date(p.t + 12 * 3600e3); // Mitte des Tages, damit die Zeitzone den Monat nicht verschiebt
+    const key = d.getUTCFullYear() * 12 + d.getUTCMonth();
+    if (out.length && out.at(-1).key === key) out.at(-1).v = p.v;
+    else out.push({ key, t: Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1, 12), v: p.v });
+  }
+  return out.map(({ t, v }) => ({ t, v }));
 }
 
 export function cachedHistory(sym, range) {
@@ -643,7 +696,7 @@ export function cachedHistory(sym, range) {
 
 function storeHist(key, entry) {
   histCache[key] = entry;
-  const entries = Object.entries(histCache).sort((a, b) => b[1].fetchedAt - a[1].fetchedAt).slice(0, 24);
+  const entries = Object.entries(histCache).sort((a, b) => b[1].fetchedAt - a[1].fetchedAt).slice(0, 30);
   histCache = Object.fromEntries(entries);
   if (!lsSet(HIST_LS, histCache)) {
     histCache = { [key]: entry };
@@ -651,32 +704,75 @@ function storeHist(key, entry) {
   }
 }
 
+function tdParams(sym, r) {
+  const p = { symbol: sym, interval: r.interval, outputsize: r.size, timezone: 'UTC', order: 'asc' };
+  if (isCrypto(sym)) {
+    p.symbol = `${cryptoCode(sym)}/USD`;
+    p.exchange = 'Coinbase Pro'; // dieselbe Börse wie die Live-Kurse
+  }
+  return p;
+}
+
 export async function fetchHistory(sym, range, { force = false } = {}) {
-  const r = RANGES[range];
+  const r = rangeFor(sym, range);
+  if (!r) throw new ApiError('nodata', 'Unbekannter Zeitraum.', 'twelve');
+  const crypto = isCrypto(sym);
   const key = `${sym}|${range}`;
   const cached = histCache[key];
-  const ttl = market.isRegular() ? r.ttlOpen : r.ttlClosed;
+  const ttl = crypto || market.isRegular() ? r.ttlOpen : r.ttlClosed;
   if (cached && !force && Date.now() - cached.fetchedAt < ttl) return cached;
   if (histInflight.has(key)) return histInflight.get(key);
-  const p = tdGet('/time_series', { symbol: sym, interval: r.interval, outputsize: r.size, timezone: 'UTC', order: 'asc' }, { priority: 10 })
+  const load = async () => {
+    try {
+      return await tdGet('/time_series', tdParams(sym, r), { priority: 10 });
+    } catch (e) {
+      // Falls Coinbase bei Twelve Data nicht verfügbar ist: Standard-Börse von Twelve Data
+      if (crypto && (e.code === 'nodata' || e.code === 'forbidden')) {
+        const p = tdParams(sym, r);
+        delete p.exchange;
+        return tdGet('/time_series', p, { priority: 10 });
+      }
+      throw e;
+    }
+  };
+  const p = load()
     .then((d) => {
+      const now = Date.now();
+      // Die laufende Kerze endet erst in der Zukunft – ihr Schlusskurs ist der Kurs beim Abruf.
+      const tOf = (s) => {
+        const t = parseTdTime(s, r.stepMs || 0, crypto);
+        return r.stepMs ? Math.min(t, now) : t;
+      };
       let pts = (d.values || [])
-        .map((v) => ({ t: parseTdTime(v.datetime, r.stepMs), v: parseFloat(v.close) }))
-        .filter((p) => Number.isFinite(p.t) && Number.isFinite(p.v) && p.v > 0)
+        .map((v) => ({ t: tOf(v.datetime), v: parseFloat(v.close) }))
+        .filter((x) => Number.isFinite(x.t) && Number.isFinite(x.v) && x.v > 0)
         .sort((a, b) => a.t - b.t);
       if (!pts.length) throw new ApiError('nodata', 'Für diesen Zeitraum gibt es keine Kursdaten.', 'twelve');
       let prevClose = null;
       let sessionKey = null;
-      if (range === '1T') {
-        sessionKey = market.nyParts(pts.at(-1).t - 1).key;
-        const before = pts.filter((p) => market.nyParts(p.t - 1).key !== sessionKey && p.t < pts.at(-1).t);
+      let bar = r.bar || 0;
+      if (range === '1T' && crypto) {
+        // Krypto: die letzten 24 Stunden, Bezug = Kurs vor 24 Stunden
+        const from = pts.at(-1).t - 24 * 3600e3;
+        const before = pts.filter((x) => x.t <= from);
         prevClose = before.length ? before.at(-1).v : null;
-        pts = pts.filter((p) => market.nyParts(p.t - 1).key === sessionKey);
+        pts = pts.filter((x) => x.t >= from);
+      } else if (range === '1T') {
+        sessionKey = market.nyParts(pts.at(-1).t - 1).key;
+        const before = pts.filter((x) => market.nyParts(x.t - 1).key !== sessionKey && x.t < pts.at(-1).t);
+        prevClose = before.length ? before.at(-1).v : null;
+        pts = pts.filter((x) => market.nyParts(x.t - 1).key === sessionKey);
+      } else if (r.all) {
+        if (pts.at(-1).t - pts[0].t > 10 * 365 * 864e5) {
+          pts = toMonthly(pts);
+          bar = 31 * 864e5;
+        }
       } else {
         const from = Date.now() - r.days * 864e5;
-        pts = pts.filter((p) => p.t >= from);
+        pts = pts.filter((x) => x.t >= from);
       }
-      const entry = { sym, range, points: pts, prevClose, sessionKey, fetchedAt: Date.now() };
+      if (!pts.length) throw new ApiError('nodata', 'Für diesen Zeitraum gibt es keine Kursdaten.', 'twelve');
+      const entry = { sym, range, points: pts, prevClose, sessionKey, bar, monthly: bar > 7 * 864e5, fetchedAt: Date.now() };
       storeHist(key, entry);
       return entry;
     })

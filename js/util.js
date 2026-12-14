@@ -27,21 +27,25 @@ function nf(opts) {
 }
 
 // Geldbeträge: immer 2 Nachkommastellen (außer ausdrücklich anders gewünscht).
-export function fmtMoney(v, { sign = false, decimals } = {}) {
+export function fmtMoney(v, { sign = false, decimals, minDecimals } = {}) {
   if (v == null || !Number.isFinite(v)) return '–';
   const d = decimals ?? 2;
   return nf({
     style: 'currency', currency: 'USD',
-    minimumFractionDigits: d, maximumFractionDigits: d,
+    minimumFractionDigits: minDecimals ?? d, maximumFractionDigits: d,
     signDisplay: sign ? 'exceptZero' : 'auto',
   }).format(v);
 }
 
-// Kurse: unter 1 $ mit 4 Nachkommastellen (Penny-Stocks), sonst 2.
-export function fmtPrice(v, { sign = false } = {}) {
+// Kurse so genau wie an der Börse: ab 10 $ 2 Nachkommastellen, 1–10 $ bis zu 4 (z. B. 2,3234 $),
+// unter 1 $ bis zu 6 (z. B. 0,05957 $ – kleine Kryptowährungen).
+// ref: Kurs, nach dem sich die Genauigkeit richtet (für Veränderungen: −5,48 $ bei einer 333-$-Aktie).
+export function fmtPrice(v, { sign = false, ref } = {}) {
   if (v == null || !Number.isFinite(v)) return '–';
-  const abs = Math.abs(v);
-  return fmtMoney(v, { sign, decimals: abs > 0 && abs < 1 ? 4 : 2 });
+  const abs = Math.abs(Number.isFinite(ref) ? ref : v);
+  if (abs > 0 && abs < 1) return fmtMoney(v, { sign, decimals: 6, minDecimals: 4 });
+  if (abs > 0 && abs < 10) return fmtMoney(v, { sign, decimals: 4, minDecimals: 2 });
+  return fmtMoney(v, { sign });
 }
 
 export function fmtPct(fraction, { sign = true, decimals = 2 } = {}) {
@@ -57,8 +61,11 @@ export function fmtNum(v, decimals = 2, { min } = {}) {
   return nf({ minimumFractionDigits: min ?? decimals, maximumFractionDigits: decimals }).format(v);
 }
 
+// Stückzahlen/Mengen: ab 1 bis zu 4 Nachkommastellen, darunter 6 gültige Ziffern
+// (z. B. 0,0015 BTC oder 0,0000215 BTC – nie „0“ für einen kleinen Bestand).
 export function fmtQty(q) {
   if (q == null || !Number.isFinite(q)) return '–';
+  if (q !== 0 && Math.abs(q) < 1) return nf({ maximumSignificantDigits: 6 }).format(q);
   return nf({ maximumFractionDigits: 4 }).format(q);
 }
 
@@ -82,7 +89,8 @@ export function parseNum(str) {
 export const round2 = (v) => Math.round((v + Number.EPSILON) * 100) / 100;
 export function floorTo(v, decimals) {
   const f = 10 ** decimals;
-  return Math.floor(v * f + 1e-9) / f;
+  // toPrecision entfernt Rechenrauschen (0,3 × 10⁸ = 29999999,999999996 → 30000000)
+  return Math.floor(+(v * f).toPrecision(15)) / f;
 }
 export const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 

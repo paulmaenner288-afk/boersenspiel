@@ -1,6 +1,7 @@
 // Spielstand (lokal gespeichert), Geräte-Einstellungen, Export/Import.
 
 import { emit, lsGet, lsSet, lsDel, uid, round2 } from './util.js';
+import { normType } from './symbols.js';
 
 const GAME_LS = 'boersenspiel.game';
 const PREFS_LS = 'boersenspiel.prefs';
@@ -66,10 +67,11 @@ export function saveGame({ silent = false } = {}) {
   emit(silent ? 'history' : 'game', {});
 }
 
-export function setPrefs(patch) {
+// silent: nur speichern, ohne die Ansicht neu aufzubauen (z. B. gewählter Chart-Zeitraum)
+export function setPrefs(patch, { silent = false } = {}) {
   prefs = { ...prefs, ...patch };
   lsSet(PREFS_LS, prefs);
-  emit('prefs', prefs);
+  if (!silent) emit('prefs', prefs);
 }
 
 export function setRules(patch) {
@@ -170,7 +172,7 @@ function normalizeGame(g) {
     if (!SYM_RE.test(sym) || !(num(p?.qty) > 0)) continue;
     positions[sym] = {
       qty: num(p.qty), cost: num(p.cost), name: String(p.name || sym).slice(0, 120),
-      type: p.type === 'etf' ? 'etf' : 'stock', firstBuy: num(p.firstBuy, Date.now()),
+      type: normType(p.type, sym), firstBuy: num(p.firstBuy, Date.now()),
     };
   }
   const orders = (Array.isArray(g.orders) ? g.orders : [])

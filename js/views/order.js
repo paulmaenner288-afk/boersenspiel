@@ -5,8 +5,9 @@ import { game } from '../store.js';
 import * as api from '../api.js';
 import * as market from '../market.js';
 import {
-  previewOrder, submitMarket, submitConditional, availableCash, availableQty, maxBuyAmount, feeFor, TradeError,
+  previewOrder, submitMarket, submitConditional, availableCash, availableQty, maxBuyAmount, feeFor, TradeError, tradesNow, qtyDecimals,
 } from '../trade.js';
+import { isCrypto, unitOf, displaySym } from '../symbols.js';
 import { openSheet, segmented, labelInfo, infoBtn, stampParts } from '../ui.js';
 import { prefs } from '../store.js';
 
@@ -14,9 +15,15 @@ export function openOrderSheet({ sym, name, type, side }) {
   const g = game;
   const buy = side === 'buy';
   const pro = prefs.pro;
+  const crypto = isCrypto(sym);
+  const unitName = unitOf(sym); // „Stück“ oder z. B. „BTC“
+  const qtyLabel = crypto ? `Menge in ${unitName}` : 'Stückzahl';
+  const whole = !crypto && g.rules.fractional === false; // nur ganze Aktien
+  const dec = crypto ? qtyDecimals(sym) : 4;
   let kind = 'market';
   let mode = buy ? 'amount' : 'qty';
   let busy = false;
+  let submitError = ''; // bleibt sichtbar, bis die Eingabe geändert wird (neue Kurse blenden ihn nicht aus)
 
   const priceLine = el('div', { class: 'order-price' });
   const kindCtl = pro
@@ -53,20 +60,22 @@ export function openOrderSheet({ sym, name, type, side }) {
     chips, limitField, summary, closedNote, errBox, confirmBtn,
   );
 
-  const sheet = openSheet({ title: `${sym} ${buy ? 'kaufen' : 'verkaufen'}`, content: form, onClose: () => off() });
+  const sheet = openSheet({ title: `${displaySym(sym)} ${buy ? 'kaufen' : 'verkaufen'}`, content: form, onClose: () => off() });
   const off = on('quotes', (syms) => { if (syms.includes(sym) && !busy) recompute(); });
   api.fetchQuote(sym, { priority: 70 }).catch(() => {}).finally(() => recompute());
 
-  valueInput.addEventListener('input', recompute);
-  limitInput.addEventListener('input', recompute);
+  const onEdit = () => { submitError = ''; recompute(); };
+  valueInput.addEventListener('input', onEdit);
+  limitInput.addEventListener('input', onEdit);
 
   function build() {
+    submitError = '';
     // Betrag/Stückzahl
     setKids(modeCtl, kind === 'market'
-      ? segmented([{ value: 'amount', label: 'Betrag in $' }, { value: 'qty', label: 'Stückzahl' }], mode, (v) => { mode = v; valueInput.value = ''; build(); }, { label: 'Eingabe als' })
-      : el('div', { class: 'field-label', text: 'Stückzahl' }));
-    unit.textContent = mode === 'amount' ? '$' : 'Stück';
-    valueInput.setAttribute('aria-label', mode === 'amount' ? 'Betrag in Dollar' : 'Stückzahl');
+      ? segmented([{ value: 'amount', label: 'Betrag in $' }, { value: 'qty', label: qtyLabel }], mode, (v) => { mode = v; valueInput.value = ''; build(); }, { label: 'Eingabe als' })
+      : el('div', { class: 'field-label', text: qtyLabel }));
+    unit.textContent = mode === 'amount' ? '$' : unitName;
+    valueInput.setAttribute('aria-label', mode === 'amount' ? 'Betrag in Dollar' : qtyLabel);
     // Schnellauswahl
     setKids(chips);
     if (buy && mode === 'amount') {
@@ -77,7 +86,7 @@ export function openOrderSheet({ sym, name, type, side }) {
         const price = kind === 'limit' ? parseNum(limitInput.value) : api.getQuote(sym)?.price;
         if (!(price > 0)) return;
         let q = maxBuyAmount(g) / price;
-        q = g.rules.fractional === false ? Math.floor(q) : floorTo(q, 4);
+        q = whole ? Math.floor(q) : floorTo(q, dec);
         setVal(q);
       }));
     } else {
@@ -88,7 +97,7 @@ export function openOrderSheet({ sym, name, type, side }) {
             const q = api.getQuote(sym);
             if (q) setVal(floorTo(avail * f * q.price, 2));
           } else {
-            setVal(f === 1 ? avail : g.rules.fractional === false ? Math.floor(avail * f) : floorTo(avail * f, 4));
+            setVal(f === 1 ? avail : whole ? Math.floor(avail * f) : floorTo(avail * f, dec));
           }
         }));
       }
@@ -106,11 +115,12 @@ export function openOrderSheet({ sym, name, type, side }) {
   }
 
   function chip(label, fn) {
-    return el('button', { class: 'chip', type: 'button', onclick: () => { fn(); recompute(); } }, label);
+    return el('button', { class: 'chip', type: 'button', onclick: () => { fn(); onEdit(); } }, label);
   }
 
   function setVal(v) {
-    valueInput.value = v > 0 ? String(v).replace('.', ',') : '';
+    // ohne wissenschaftliche Schreibweise (2.1e-5 → 0,000021)
+    valueInput.value = v > 0 ? (v < 1e-4 ? v.toFixed(dec).replace(/0+$/, '') : String(v)).replace('.', ',') : '';
   }
 
   function recompute() {
@@ -122,8 +132,7 @@ export function openOrderSheet({ sym, name, type, side }) {
       el('div', { class: 'v' }, el('strong', { class: 'num', text: q ? fmtPrice(q.price) : err ? 'nicht verfügbar' : 'wird geladen …' }),
         el('span', { class: 'stamp' }, ...stampParts(q, err))),
     );
-    const sess = market.currentSession();
-    const closed = sess.state !== 'regular';
+    const closed = !tradesNow(sym);
     const queue = closed && g.rules.closedMarket === 'queue';
     const value = parseNum(valueInput.value);
     const limit = parseNum(limitInput.value);
@@ -132,7 +141,7 @@ export function openOrderSheet({ sym, name, type, side }) {
 
     const rows = [];
     if (kind === 'market') {
-      rows.push(['Stückzahl', pv.qty > 0 ? `${mode === 'amount' ? '≈ ' : ''}${fmtQty(pv.qty)}` : '–']);
+      rows.push([crypto ? 'Menge' : 'Stückzahl', pv.qty > 0 ? `${mode === 'amount' ? '≈ ' : ''}${fmtQty(pv.qty)}${crypto ? ` ${unitName}` : ''}` : '–']);
       rows.push(['Kurswert', pv.gross > 0 ? `${mode === 'amount' && buy ? '' : '≈ '}${fmtMoney(pv.gross)}` : '–']);
     } else {
       rows.push([kind === 'stop' ? 'Auslösung bei' : buy ? 'Kauf bei Kurs ≤' : 'Verkauf bei Kurs ≥', limit > 0 ? fmtPrice(limit) : '–']);
@@ -141,7 +150,7 @@ export function openOrderSheet({ sym, name, type, side }) {
     if (g.rules.fees.enabled) rows.push([labelInfo('Ordergebühr', 'gebuehr'), fmtMoney(pv.fee || feeFor(g.rules, pv.gross))]);
     rows.push([buy ? 'Gesamt' : 'Erlös', pv.total > 0 ? fmtMoney(pv.total) : '–', true]);
     if (buy) rows.push(['Verfügbares Bargeld', fmtMoney(availableCash(g))]);
-    else rows.push(['Verfügbar', `${fmtQty(availableQty(g, sym))} Stück`]);
+    else rows.push(['Verfügbar', `${fmtQty(availableQty(g, sym))} ${unitName}`]);
     setKids(summary, ...rows.map(([k, v, strong]) => el('div', { class: `sum-row ${strong ? 'sum-total' : ''}` }, el('span', {}, k), el('span', { class: 'num' }, v))));
 
     // Hinweis bei geschlossener Börse
@@ -154,7 +163,12 @@ export function openOrderSheet({ sym, name, type, side }) {
       setKids(closedNote, icon('clock', { size: 18 }), el('span', { text: 'Die US-Börse ist geschlossen. Ausgeführt wird sofort zum letzten echten Kurs (siehe Uhrzeit oben).' }));
     } else if (kind !== 'market') {
       closedNote.hidden = false;
-      setKids(closedNote, icon('clock', { size: 18 }), el('span', { text: 'Wird geprüft, solange die App geöffnet ist – nur während der US-Börsenzeit. Gilt bis du sie löschst.' }));
+      setKids(closedNote, icon('clock', { size: 18 }), el('span', { text: crypto
+        ? 'Wird rund um die Uhr geprüft, solange die App geöffnet ist. Gilt bis du sie löschst.'
+        : 'Wird geprüft, solange die App geöffnet ist – nur während der US-Börsenzeit. Gilt bis du sie löschst.' }));
+    } else if (crypto) {
+      closedNote.hidden = false;
+      setKids(closedNote, icon('bolt', { size: 18 }), el('span', { text: 'Krypto wird rund um die Uhr gehandelt – auch nachts und am Wochenende. Ausgeführt wird sofort zum aktuellen Kurs.' }), infoBtn('krypto-zeiten'));
     } else {
       closedNote.hidden = true;
     }
@@ -168,8 +182,9 @@ export function openOrderSheet({ sym, name, type, side }) {
       : kind === 'market'
         ? queue ? `${buy ? 'Kauf' : 'Verkauf'} vormerken` : `Jetzt ${buy ? 'kaufen' : 'verkaufen'}`
         : kind === 'stop' ? 'Stop-Loss setzen' : 'Limit-Order aufgeben';
-    errBox.hidden = !(hasInput && pv.error);
-    errBox.textContent = pv.error || '';
+    const msg = submitError || (hasInput && pv.error) || '';
+    errBox.hidden = !msg;
+    errBox.textContent = msg;
   }
 
   async function submit() {
@@ -177,7 +192,7 @@ export function openOrderSheet({ sym, name, type, side }) {
     const value = parseNum(valueInput.value);
     const limit = parseNum(limitInput.value);
     busy = true;
-    errBox.hidden = true;
+    submitError = '';
     recompute();
     try {
       if (kind === 'market') {
@@ -189,9 +204,8 @@ export function openOrderSheet({ sym, name, type, side }) {
       }
     } catch (e) {
       busy = false;
+      submitError = e instanceof TradeError ? e.message : `Nicht ausgeführt: ${e.message}`;
       recompute();
-      errBox.hidden = false;
-      errBox.textContent = e instanceof TradeError ? e.message : `Nicht ausgeführt: ${e.message}`;
       return;
     }
     busy = false;
@@ -204,8 +218,8 @@ export function openOrderSheet({ sym, name, type, side }) {
       const t = res.tx;
       title = buy ? 'Kauf ausgeführt' : 'Verkauf ausgeführt';
       lines = [
-        ['Wert', `${name} (${sym})`],
-        ['Stückzahl', fmtQty(t.qty)],
+        ['Wert', `${name} (${displaySym(sym)})`],
+        [crypto ? 'Menge' : 'Stückzahl', crypto ? `${fmtQty(t.qty)} ${unitName}` : fmtQty(t.qty)],
         ['Ausführungskurs', fmtPrice(t.price)],
         ['Kurszeit', `${fmtStamp(t.priceTime)} Uhr`],
         ...(t.fee ? [['Gebühr', fmtMoney(t.fee)]] : []),
@@ -216,7 +230,7 @@ export function openOrderSheet({ sym, name, type, side }) {
       title = `${buy ? 'Kauf' : 'Verkauf'} vorgemerkt`;
       const next = market.nextOpen();
       lines = [
-        ['Wert', `${name} (${sym})`],
+        ['Wert', `${name} (${displaySym(sym)})`],
         [res.order.mode === 'amount' ? 'Betrag' : 'Stückzahl', res.order.mode === 'amount' ? fmtMoney(res.order.value) : fmtQty(res.order.qty)],
         ['Ausführung', `zur Börsenöffnung (${next ? fmtStamp(next, { seconds: false }) : '–'} Uhr)`],
       ];
@@ -224,8 +238,8 @@ export function openOrderSheet({ sym, name, type, side }) {
       const o = res.order;
       title = o.kind === 'stop' ? 'Stop-Loss gesetzt' : 'Limit-Order aufgegeben';
       lines = [
-        ['Wert', `${name} (${sym})`],
-        ['Stückzahl', fmtQty(o.qty)],
+        ['Wert', `${name} (${displaySym(sym)})`],
+        [crypto ? 'Menge' : 'Stückzahl', crypto ? `${fmtQty(o.qty)} ${unitName}` : fmtQty(o.qty)],
         [o.kind === 'stop' ? 'Stop-Kurs' : 'Limit', fmtPrice(o.limit)],
         ['Status', o.status === 'filled' ? `sofort ausgeführt zu ${fmtPrice(o.fillPrice)}` : 'offen – wird automatisch geprüft'],
       ];

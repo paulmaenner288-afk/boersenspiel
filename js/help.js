@@ -35,7 +35,7 @@ export const HELP = {
     body: [
       'Kauf-Limit: Gekauft wird erst, wenn der Kurs auf dein Limit oder darunter fällt.',
       'Verkauf-Limit: Verkauft wird erst, wenn der Kurs dein Limit erreicht oder übersteigt.',
-      'Ausgeführt wird zum dann aktuellen echten Kurs – nur während der Börsenzeit und solange die App geöffnet ist. Die Order gilt, bis du sie löschst.',
+      'Ausgeführt wird zum dann aktuellen echten Kurs, solange die App geöffnet ist – bei Aktien und ETFs nur während der Börsenzeit, bei Krypto rund um die Uhr. Die Order gilt, bis du sie löschst.',
     ],
   },
   stop: {
@@ -92,6 +92,7 @@ export const HELP = {
     body: [
       'Die Uhrzeit (deutsche Zeit), zu der dieser Kurs an der Börse zuletzt gehandelt wurde.',
       '„Live“ heißt: Der Kurs kommt in Echtzeit über eine Direktverbindung zur Börse. Ist die Börse zu, siehst du den letzten Kurs mit Datum.',
+      'Bei Krypto gibt es keinen Börsenschluss: Die Uhrzeit zeigt, wann der Kurs zuletzt live gehandelt oder frisch abgerufen wurde.',
     ],
   },
   vormerken: {
@@ -145,12 +146,46 @@ export const HELP = {
     body: [
       'Der Chart zeigt, wie sich der Kurs im gewählten Zeitraum entwickelt hat. Ziehe mit dem Finger oder der Maus darüber, um einzelne Werte zu sehen.',
       'Die Verlaufsdaten kommen von Twelve Data. Der letzte Punkt ist immer der aktuelle echte Kurs von Finnhub.',
+      '„5J“ zeigt Wochenschlusskurse, „Gesamt“ den ganzen Verlauf seit dem Börsengang (bei mehr als 10 Jahren als Monatsschlusskurse – bei Apple z. B. zurück bis 1980).',
+      'Lange Zeiträume ändern sich langsam und werden bis zu einen Tag lang auf dem Gerät gespeichert. So reicht das kostenlose Tageslimit von Twelve Data (800 Abrufe) locker aus.',
+    ],
+  },
+  smallcaps: {
+    title: 'Nebenwerte (Small Caps) und Mid Caps',
+    body: [
+      'Small Caps sind kleinere börsennotierte Firmen, Mid Caps mittelgroße. Gemessen wird am Börsenwert – also daran, was alle Aktien einer Firma zusammen kosten.',
+      'Beispiele: Der Russell 2000 (ETF „IWM“) enthält 2.000 kleinere US-Firmen, der S&P SmallCap 600 („IJR“) 600 davon, der S&P MidCap 400 („IJH“, „MDY“) die mittelgroßen.',
+      'Kleinere Firmen können schneller wachsen, ihre Kurse schwanken aber meist stärker als die der großen Konzerne im S&P 500.',
+    ],
+  },
+  anleihe: {
+    title: 'Was ist eine Anleihe?',
+    body: [
+      'Mit einer Anleihe leihst du einem Staat oder einer Firma Geld. Dafür bekommst du regelmäßig Zinsen und am Ende der Laufzeit dein Geld zurück.',
+      'Anleihen-ETFs bündeln viele Anleihen. Ihr Kurs schwankt meist weniger als bei Aktien. Steigen die Zinsen, fällt aber ihr Kurs – bei langen Laufzeiten (z. B. „TLT“) besonders stark.',
+    ],
+  },
+  krypto: {
+    title: 'Was ist eine Kryptowährung?',
+    body: [
+      'Eine Kryptowährung ist digitales Geld ohne Bank oder Staat dahinter. Wem wie viel gehört, steht in einer öffentlichen, fälschungssicheren Datenbank – der Blockchain.',
+      'Der Kurs entsteht nur durch Angebot und Nachfrage. Anders als bei einer Aktie steht keine Firma mit Umsatz und Gewinn dahinter – deshalb schwanken Kryptowährungen oft sehr stark.',
+      'Im Spiel handelst du zu echten Kursen in US-Dollar von der Krypto-Börse Coinbase, auch in kleinen Bruchteilen (z. B. 0,0015 BTC).',
+    ],
+  },
+  'krypto-zeiten': {
+    title: 'Krypto: Handel rund um die Uhr',
+    body: [
+      'Kryptowährungen werden an 7 Tagen pro Woche rund um die Uhr gehandelt – auch nachts, am Wochenende und an Feiertagen. Deine Orders werden deshalb immer sofort ausgeführt und nie vorgemerkt.',
+      'Einen Schlusskurs gibt es nicht. Als Tagesbeginn gilt 0:00 Uhr Weltzeit (UTC), in Deutschland also 1:00 Uhr (Sommerzeit: 2:00 Uhr). Die Veränderung „seit 1:00 Uhr“ bezieht sich auf den Kurs zu diesem Zeitpunkt.',
+      'Limit-Orders und Stop-Loss für Krypto prüft die App rund um die Uhr – solange sie geöffnet ist.',
     ],
   },
   daten: {
     title: 'Woher kommen die Kurse?',
     body: [
       'Echtzeitkurse kommen von Finnhub: über eine Live-Verbindung (jeder Börsenhandel sofort) und zusätzlich regelmäßige Abfragen.',
+      'Krypto-Kurse kommen in US-Dollar von der Börse Coinbase – ebenfalls über Finnhub, live und rund um die Uhr.',
       'Der kostenlose Tarif erlaubt 60 Abfragen pro Minute. Die App aktualisiert deshalb nur, was du gerade siehst, und pausiert im Hintergrund.',
       'Gekauft und verkauft wird immer zu einem unmittelbar vorher frisch abgerufenen Kurs. Fehlt ein Kurs, wird nichts ausgeführt – die App erfindet keine Kurse.',
     ],

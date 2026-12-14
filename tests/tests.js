@@ -2,11 +2,11 @@
 // Verändert keinen Spielstand (nur reine Funktionen mit Test-Objekten).
 
 import * as market from '../js/market.js';
-import { parseNum, fmtClock, round2, fmtMoney, fmtPrice, toneOf, setKids } from '../js/util.js';
-import { previewOrder, applyFill, feeFor, orderTriggered, maxBuyAmount, availableCash, reservedCash } from '../js/trade.js';
+import { parseNum, fmtClock, round2, fmtMoney, fmtPrice, fmtQty, floorTo, toneOf, setKids } from '../js/util.js';
+import { previewOrder, applyFill, feeFor, orderTriggered, maxBuyAmount, availableCash, reservedCash, roundQty, tradesNow, roundLimit } from '../js/trade.js';
 import { DEFAULT_RULES, parseImport } from '../js/store.js';
-import { localSearch } from '../js/symbols.js';
-import { RateLimiter } from '../js/api.js';
+import { localSearch, isCrypto, info, displaySym, unitOf, normType, CRYPTO, ETF_CATEGORIES } from '../js/symbols.js';
+import { RateLimiter, normalizeQuote, parseTdTime, toMonthly, fhSymbol, rangeFor } from '../js/api.js';
 
 const out = document.getElementById('out');
 let pass = 0;
@@ -106,7 +106,10 @@ t('Ohne Bruchstücke: 1.000 $ / 333,50 $ → 2 Stück', pv.qty === 2 && pv.gross
 
 // ---------- Anzeige & Suche ----------
 t('Geldbetrag immer 2 Nachkommastellen: -0,06 $', fmtMoney(-0.0602, { sign: true }).includes('0,06') && !fmtMoney(-0.0602).includes('0,0602'), fmtMoney(-0.0602, { sign: true }));
-t('Kurs unter 1 $ mit 4 Nachkommastellen: 0,4567 $', fmtPrice(0.4567).includes('0,4567'), fmtPrice(0.4567));
+t('Kurs unter 1 $ mit 4 Nachkommastellen: 0,4567 $', fmtPrice(0.4567).includes('0,4567') && !fmtPrice(0.4567).includes('0,45670'), fmtPrice(0.4567));
+t('Kleiner Krypto-Kurs exakt: 0,05957 $ und 0,120267 $', fmtPrice(0.05957).includes('0,05957') && fmtPrice(0.120267).includes('0,120267'), `${fmtPrice(0.05957)} / ${fmtPrice(0.120267)}`);
+t('Veränderung mit Genauigkeit des Kurses: −5,48 $ bei 333 $', fmtPrice(-5.475, { sign: true, ref: 333.18 }).includes('5,48') && !fmtPrice(-5.475, { sign: true, ref: 333.18 }).includes('5,475'), fmtPrice(-5.475, { sign: true, ref: 333.18 }));
+t('Kurs 1–10 $ bis 4 Stellen: 2,3234 $ und 5,67 $', fmtPrice(2.3234).includes('2,3234') && fmtPrice(5.67).includes('5,67') && !fmtPrice(5.67).includes('5,670'), `${fmtPrice(2.3234)} / ${fmtPrice(5.67)}`);
 t('Kurs ab 1 $ mit 2 Nachkommastellen: 332,45 $', fmtPrice(332.4512).includes('332,45') && !fmtPrice(332.4512).includes('332,451'), fmtPrice(332.4512));
 t('Farbe: -0,004 $ gilt als neutral (zeigt 0,00 $)', toneOf(-0.004, 0.005) === 'flat' && toneOf(-0.02, 0.005) === 'down');
 t('Leere Elemente erscheinen nicht als Text „null“', (() => { const d = document.createElement('div'); setKids(d, 'a', null, false, undefined, 'b'); return d.textContent === 'ab'; })());
@@ -117,6 +120,47 @@ t('Suche „gold“ → Gold-ETF vor Goldman Sachs', ['GLD', 'IAU'].includes(top
 t('Suche „s&p 500“ → SPY/VOO/IVV', ['SPY', 'VOO', 'IVV'].includes(top('s&p 500')[0]), top('s&p 500').join(', '));
 t('Suche „brk.b“ → BRK.B', top('brk.b')[0] === 'BRK.B', top('brk.b').join(', '));
 t('Suche „KO“ → KO zuerst', top('KO')[0] === 'KO');
+t('Suche „bitcoin“ → BTC-USD zuerst', top('bitcoin')[0] === 'BTC-USD', top('bitcoin').join(', '));
+t('Suche „btc“ → BTC-USD', top('btc')[0] === 'BTC-USD', top('btc').join(', '));
+t('Suche „solana“ → SOL-USD', top('solana')[0] === 'SOL-USD', top('solana').join(', '));
+t('Suche „nebenwerte“ → Small-Cap-ETFs', top('nebenwerte').includes('IWM') && top('nebenwerte').includes('VB'), top('nebenwerte').join(', '));
+t('Suche „cybersecurity“ → CIBR', top('cybersecurity')[0] === 'CIBR', top('cybersecurity').join(', '));
+t('Suche „indien“ → INDA', top('indien')[0] === 'INDA', top('indien').join(', '));
+
+// ---------- Krypto ----------
+t('Krypto-Symbol erkannt (BTC-USD ja, BRK.B/AAPL nein)', isCrypto('BTC-USD') && !isCrypto('BRK.B') && !isCrypto('AAPL'));
+t('Krypto: Name, Typ, Anzeige-Kürzel, Einheit', info('BTC-USD').name === 'Bitcoin' && info('BTC-USD').type === 'crypto' && displaySym('ETH-USD') === 'ETH' && unitOf('SOL-USD') === 'SOL' && unitOf('AAPL') === 'Stück');
+t('Krypto: Finnhub-Symbol COINBASE:BTC-USD', fhSymbol('BTC-USD') === 'COINBASE:BTC-USD' && fhSymbol('AAPL') === 'AAPL');
+t('Krypto: Typ bleibt beim Laden erhalten', normType('crypto', 'BTC-USD') === 'crypto' && normType('stock', 'ETH-USD') === 'crypto' && normType('etf', 'SPY') === 'etf');
+t('Krypto-Liste: alle mit Namen', CRYPTO.every((c) => info(c).type === 'crypto' && info(c).name !== c));
+t('ETF-Kategorien: nur bekannte ETFs', ETF_CATEGORIES.every((c) => c.syms.every((x) => info(x).type === 'etf')), ETF_CATEGORIES.flatMap((c) => c.syms.filter((x) => info(x).type !== 'etf')).join(', '));
+const nq = normalizeQuote('BTC-USD', { c: 46505.41, pc: 46000, o: 46000, h: 47000, l: 45900, t: 1797206400 }, 1797250000000);
+t('Krypto-Kurs: Zeit = Abrufzeit (Coinbase liefert nur den Tagesbeginn)', nq.t === 1797250000000 && nq.dayStart === 1797206400000 && nq.price === 46505.41);
+const sq = normalizeQuote('AAPL', { c: 300, pc: 290, t: 1797206400 }, 1797250000000);
+t('Aktien-Kurs: Zeit = Börsenzeit', sq.t === 1797206400000);
+t('Krypto: 0,0015 BTC bleiben 0,0015 (auch ohne Bruchstücke für Aktien)', roundQty(0.0015, { fractional: false }, 'BTC-USD') === 0.0015 && roundQty(1.5, { fractional: false }, 'AAPL') === 1);
+t('Krypto: bis 8 Nachkommastellen (1 Satoshi)', roundQty(0.123456789, {}, 'BTC-USD') === 0.12345678 && roundQty(0.123456789, {}, 'AAPL') === 0.123456);
+t('Abrunden ohne Rechenrauschen: 0,3 → 0,3', floorTo(0.3, 8) === 0.3 && floorTo(0.29, 2) === 0.29 && floorTo(1.005, 2) === 1);
+t('Krypto handelbar rund um die Uhr, Aktie nicht bei geschlossener Börse', tradesNow('BTC-USD', { state: 'closed' }) && !tradesNow('AAPL', { state: 'closed' }) && tradesNow('AAPL', { state: 'regular' }));
+t('Limit unter 1 $ behält 6 Stellen', roundLimit(0.0595712) === 0.059571 && roundLimit(123.456) === 123.46);
+t('Kleine Menge nie als „0“: 0,0000215', fmtQty(0.0000215) === '0,0000215' && fmtQty(0.0015) === '0,0015' && fmtQty(3.007971) === '3,008', `${fmtQty(0.0000215)} / ${fmtQty(3.007971)}`);
+const gc = { cash: 10000, positions: {}, orders: [], transactions: [], rules: { ...structuredClone(DEFAULT_RULES), fractional: false } };
+pv = previewOrder(gc, { side: 'buy', mode: 'amount', value: 100, price: 46505.41, sym: 'BTC-USD' });
+t('Krypto-Kauf 100 $ bei 46.505,41 $ → 0,00215028 BTC', pv.qty === 0.00215028 && pv.gross === 100 && !pv.error, `qty ${pv.qty} gross ${pv.gross}`);
+const tx = applyFill(gc, { sym: 'BTC-USD', name: 'Bitcoin', type: 'crypto', side: 'buy', qty: pv.qty, price: 46505.41 });
+t('Krypto-Kauf gebucht: Typ crypto, Bargeld 9.900 $', gc.positions['BTC-USD'].type === 'crypto' && gc.cash === 9900 && tx.total === 100, `cash ${gc.cash}`);
+pv = previewOrder(gc, { side: 'sell', mode: 'qty', value: 0.00215028, price: 47000, sym: 'BTC-USD' });
+applyFill(gc, { sym: 'BTC-USD', side: 'sell', qty: pv.qty, price: 47000 });
+t('Krypto komplett verkauft → Position weg, Gewinn gebucht', !gc.positions['BTC-USD'] && gc.transactions.at(-1).pnl === round2(0.00215028 * 47000 - 100), `pnl ${gc.transactions.at(-1).pnl}`);
+
+// ---------- Charts: Zeiten ----------
+t('Tageskurs Aktie = 9:30 New York', parseTdTime('2026-12-14') === market.nyToUtc(2026, 12, 14, 9, 30));
+t('Tageskurs Krypto = 0:00 UTC', parseTdTime('2026-12-14', 0, true) === Date.UTC(2026, 11, 14));
+t('5-Minuten-Kerze: Zeit = Kerzen-Ende', parseTdTime('2026-12-14 15:30:00', 300000) === Date.UTC(2026, 11, 14, 15, 35));
+const wk = [Date.UTC(1980, 11, 8), Date.UTC(1980, 11, 15), Date.UTC(1980, 11, 29), Date.UTC(1981, 0, 5)].map((x, i) => ({ t: x, v: i + 1 }));
+const mo = toMonthly(wk);
+t('Wochen → Monate: Schluss = letzte Woche des Monats', mo.length === 2 && mo[0].v === 3 && mo[1].v === 4, JSON.stringify(mo));
+t('Krypto-Chart 1 Woche: Stundenwerte', rangeFor('BTC-USD', '1W').interval === '1h' && rangeFor('AAPL', '1W').interval === '30min');
 
 // ---------- Spielstand ----------
 const sample = { app: 'boersenspiel', version: 1, startCapital: 10000, cash: 9000, positions: { AAPL: { qty: 3, cost: 1000, name: 'Apple', type: 'stock' }, 'BAD SYM': { qty: 1, cost: 1 } }, orders: [], transactions: [{ sym: 'AAPL', side: 'buy', qty: 3, price: 333.33, total: 1000, t: 1 }], history: [{ t: 1, v: 10000 }] };
