@@ -9,8 +9,10 @@ let lastQuery = '';
 
 export function render(root, { observe }) {
   const input = el('input', {
-    class: 'input search-input', type: 'search', placeholder: 'Name oder Kürzel, z. B. Coca-Cola oder KO',
-    'aria-label': 'Aktie oder ETF suchen', autocomplete: 'off', autocapitalize: 'characters', spellcheck: 'false',
+    // Kein „Name“ im Hinweistext: Safari hält das Feld sonst für ein Namensfeld und schlägt Kontakte vor.
+    class: 'input search-input', type: 'search', placeholder: 'Aktie oder ETF, z. B. Coca-Cola oder KO',
+    'aria-label': 'Aktie oder ETF suchen', name: 'wertpapier-suche', id: 'wertpapier-suche',
+    autocomplete: 'off', autocorrect: 'off', autocapitalize: 'off', spellcheck: 'false',
     enterkeyhint: 'search', value: lastQuery,
   });
   const results = el('div', { class: 'search-results', 'aria-live': 'polite' });

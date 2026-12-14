@@ -114,7 +114,7 @@ export function render(root, { done }) {
   function gameStep() {
     let capital = 10000;
     const custom = el('input', {
-      class: 'input', inputmode: 'decimal', placeholder: 'Eigener Betrag in $', 'aria-label': 'Eigener Betrag in Dollar',
+      class: 'input', inputmode: 'decimal', autocomplete: 'off', placeholder: 'Eigener Betrag in $', 'aria-label': 'Eigener Betrag in Dollar',
       oninput: () => {
         const v = parseNum(custom.value);
         if (v > 0) { capital = v; chips.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', 'false')); }
