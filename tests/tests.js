@@ -6,7 +6,7 @@ import { parseNum, fmtClock, round2, fmtMoney, fmtPrice, fmtQty, floorTo, toneOf
 import { previewOrder, applyFill, feeFor, orderTriggered, maxBuyAmount, availableCash, reservedCash, roundQty, tradesNow, roundLimit } from '../js/trade.js';
 import { DEFAULT_RULES, parseImport } from '../js/store.js';
 import { localSearch, isCrypto, info, displaySym, unitOf, normType, CRYPTO, ETF_CATEGORIES } from '../js/symbols.js';
-import { RateLimiter, normalizeQuote, parseTdTime, toMonthly, fhSymbol, rangeFor } from '../js/api.js';
+import { RateLimiter, normalizeQuote, parseTdTime, toMonthly, fhSymbol, rangeFor, parseInvite, inviteCodeFor } from '../js/api.js';
 import * as stats from '../js/stats.js';
 import { normalizeGame } from '../js/store.js';
 import { BENCHMARKS } from '../js/symbols.js';
@@ -303,6 +303,22 @@ t('Import: kaputte Datei wird abgelehnt', !!junk, junk);
   t('Ring: Summe bleibt der ganze Kreis', Math.abs(tiny.reduce((s, x) => s + x, 0) - C) < 1e-9);
   t('Ring: Reihenfolge der großen Anteile bleibt', tiny[1] < tiny[2] && tiny[1] > 4);
   t('Ring: leere Aufteilung → keine Bögen', ringLengths([0, 0], C, 4).every((x) => x === 0));
+}
+
+// ---------- Einladung ----------
+{
+  const c = 'Ab3_dE-fGh1JkLmN';
+  t('Einladung: reiner Code wird erkannt', parseInvite(c) === c);
+  t('Einladung: Code aus ganzem Link', parseInvite(`https://paulmaenner288-afk.github.io/boersenspiel/#/einladung/${c}`) === c);
+  t('Einladung: Link mitten im Nachrichtentext', parseInvite(`Spiel mit! https://x.y/#/einladung/${c} bis später`) === c);
+  t('Einladung: Unsinn wird abgelehnt', parseInvite('hallo') === '' && parseInvite('') === '' && parseInvite('https://x.y/#/depot') === '');
+  const a1 = await inviteCodeFor('test-schluessel-1');
+  const a2 = await inviteCodeFor('test-schluessel-1');
+  const b1 = await inviteCodeFor('test-schluessel-2');
+  t('Einladung: Code ist 16 Zeichen, nur URL-sichere Zeichen', /^[A-Za-z0-9_-]{16}$/.test(a1), a1);
+  t('Einladung: gleicher Schlüssel → gleicher Code', a1 === a2);
+  t('Einladung: anderer Schlüssel → anderer Code', a1 !== b1);
+  t('Einladung: Code verrät den Schlüssel nicht', !a1.includes('test') && !a1.includes('schluessel'));
 }
 
 // ---------- Lexikon ----------

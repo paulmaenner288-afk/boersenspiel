@@ -22,6 +22,12 @@ const QUOTES_LS = 'boersenspiel.quotes';
 const PROFILES_LS = 'boersenspiel.profiles';
 const HIST_LS = 'boersenspiel.history-cache';
 const TD_USAGE_LS = 'boersenspiel.twelvedata-usage';
+const SERVER_LS = 'boersenspiel.server';
+
+// Spiel-Server (Cloudflare Worker): hält die Schlüssel, eingeladene Geräte brauchen keine eigenen.
+// Die Adresse ist kein Geheimnis; Zugang gibt es nur mit dem Einladungscode.
+export const DEFAULT_SERVER = 'https://boersenspiel.paulmaenner288.workers.dev';
+const INVITE_MSG = 'boersenspiel-einladung-v1';
 
 // Finnhub erlaubt 60 Abrufe/Minute (und 30/Sekunde). Wir bleiben mit Puffer darunter.
 export const FINNHUB_PER_MINUTE = 50;
@@ -43,6 +49,9 @@ const MSG = {
   auth: 'Finnhub hat deinen API-Schlüssel abgelehnt. Bitte prüfe ihn in den Einstellungen.',
   limit: 'Abruf-Limit von Finnhub erreicht (60 pro Minute). Neue Kurse kommen gleich automatisch.',
   nokey: 'Es ist noch kein Finnhub-Schlüssel hinterlegt.',
+  invite: 'Deine Einladung gilt nicht mehr. Bitte lass dir einen neuen Einladungslink schicken.',
+  serverAuth: 'Der Spiel-Server hat gerade ein Problem mit seinem Zugang zu den Kursen. Bitte gib der Person Bescheid, die dich eingeladen hat.',
+  serverDown: 'Der Spiel-Server ist gerade nicht erreichbar. Die App versucht es automatisch erneut.',
 };
 
 // ---------------- Schlüssel (nur lokal auf diesem Gerät) ----------------
@@ -76,8 +85,65 @@ export function setKey(name, value) {
   }
   emit('keys', getKeys());
 }
-export const hasFinnhub = () => !!keys.finnhub;
-export const hasTwelve = () => !!keys.twelve;
+// ---------------- Einladung / Spiel-Server ----------------
+let server = lsGet(SERVER_LS, null);
+if (!server?.url || !server?.invite) server = null;
+export function getServer() {
+  return server ? { ...server } : null;
+}
+export function setServer(value) {
+  server = value?.url && value?.invite ? { url: String(value.url).replace(/\/+$/, ''), invite: String(value.invite), at: value.at || Date.now() } : null;
+  if (server) lsSet(SERVER_LS, server);
+  else localStorage.removeItem(SERVER_LS);
+  if (!keys.finnhub) setStatus('finnhub', server ? 'ok' : 'nokey', server ? '' : MSG.nokey);
+  emit('keys', getKeys());
+}
+// Läuft der Abruf über den Server? Eigene Schlüssel haben Vorrang (schneller, mit Live-Kursen).
+export const fhViaServer = () => !keys.finnhub && !!server;
+export const tdViaServer = () => !keys.twelve && !!server;
+export const hasFinnhub = () => !!keys.finnhub || !!server;
+export const hasTwelve = () => !!keys.twelve || !!server;
+
+// Einladungscode aus einem eigenen Finnhub-Schlüssel (gleiche Rechnung wie auf dem Server).
+export async function inviteCodeFor(finnhubKey = keys.finnhub) {
+  if (!finnhubKey) return '';
+  const enc = new TextEncoder();
+  const k = await crypto.subtle.importKey('raw', enc.encode(finnhubKey), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', k, enc.encode(INVITE_MSG)));
+  return btoa(String.fromCharCode(...sig)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '').slice(0, 16);
+}
+// Einladungslink: …/#/einladung/<code> – der Teil nach # wird nie an GitHub geschickt.
+export function inviteLink(code) {
+  const base = location.href.split('#')[0].replace(/\?.*$/, '');
+  return `${base}#/einladung/${code}`;
+}
+// Code aus einem eingefügten Link oder dem reinen Code lesen
+export function parseInvite(text) {
+  const s = String(text || '').trim();
+  const m = /#\/einladung\/([A-Za-z0-9_-]{12,64})/.exec(s) || /^([A-Za-z0-9_-]{12,64})$/.exec(s);
+  return m ? m[1] : '';
+}
+// Einladung prüfen (1 Abruf beim Server, ohne Kurs-Limit)
+export async function testInvite(code, url = DEFAULT_SERVER) {
+  let res;
+  try {
+    res = await fetchWithTimeout(`${url.replace(/\/+$/, '')}/ping`, 12000, { 'X-Invite': code });
+  } catch {
+    throw new ApiError(navigator.onLine ? 'network' : 'offline', navigator.onLine ? MSG.serverDown : MSG.offline, 'server');
+  }
+  if (res.status === 403) throw new ApiError('invite', 'Diese Einladung ist ungültig. Bitte lass dir den Link noch einmal schicken.', 'server');
+  if (!res.ok) throw new ApiError('server', `Der Spiel-Server meldet einen Fehler (${res.status}).`, 'server');
+  return res.json();
+}
+export async function serverInfo() {
+  if (!server) return null;
+  try {
+    const res = await fetchWithTimeout(`${server.url}/ping`, 8000, { 'X-Invite': server.invite });
+    return res.ok ? await res.json() : null;
+  } catch {
+    return null;
+  }
+}
 
 // ---------------- Status ----------------
 const status = {
@@ -168,11 +234,11 @@ export function usage() {
   };
 }
 
-async function fetchWithTimeout(url, ms = 12000) {
+async function fetchWithTimeout(url, ms = 12000, headers = undefined) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), ms);
   try {
-    return await fetch(url, { cache: 'no-store', signal: ctrl.signal, credentials: 'omit' });
+    return await fetch(url, { cache: 'no-store', signal: ctrl.signal, credentials: 'omit', headers });
   } finally {
     clearTimeout(t);
   }
@@ -181,35 +247,42 @@ async function fetchWithTimeout(url, ms = 12000) {
 // ---------------- Finnhub REST ----------------
 async function fhGet(path, params = {}, { priority = 0, key } = {}) {
   const token = key || keys.finnhub;
-  if (!token) throw new ApiError('nokey', MSG.nokey, 'finnhub');
+  const via = !token && server ? server : null;
+  if (!token && !via) throw new ApiError('nokey', MSG.nokey, 'finnhub');
   if (!navigator.onLine) {
     setStatus('finnhub', 'offline', MSG.offline);
     throw new ApiError('offline', MSG.offline, 'finnhub');
   }
   return fhLimiter.run(async () => {
-    const url = new URL(FH + path);
+    const url = new URL(via ? `${via.url}/fh${path}` : FH + path);
     for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
-    url.searchParams.set('token', token);
+    if (!via) url.searchParams.set('token', token);
     let res;
     try {
-      res = await fetchWithTimeout(url);
+      res = await fetchWithTimeout(url, 12000, via ? { 'X-Invite': via.invite } : undefined);
     } catch {
       const offline = !navigator.onLine;
-      const msg = offline ? MSG.offline : MSG.network;
+      const msg = offline ? MSG.offline : via ? MSG.serverDown : MSG.network;
       if (!key) {
         setStatus('finnhub', offline ? 'offline' : 'network', msg);
         fhLimiter.pause(5e3); // kurz durchatmen statt den Dienst mit Wiederholungen zu fluten
       }
       throw new ApiError(offline ? 'offline' : 'network', msg, 'finnhub');
     }
-    if (res.status === 401) {
-      if (!key) setStatus('finnhub', 'auth', MSG.auth);
-      throw new ApiError('auth', MSG.auth, 'finnhub');
+    if (via && res.status === 403 && res.headers.get('X-Invite-Error')) {
+      setStatus('finnhub', 'invite', MSG.invite);
+      throw new ApiError('invite', MSG.invite, 'finnhub');
+    }
+    if (res.status === 401 || (via && res.status === 503)) {
+      const msg = via ? MSG.serverAuth : MSG.auth;
+      if (!key) setStatus('finnhub', 'auth', msg);
+      throw new ApiError('auth', msg, 'finnhub');
     }
     if (res.status === 429) {
-      fhLimiter.pause(20e3);
-      setStatus('finnhub', 'limit', MSG.limit, { until: Date.now() + 20e3 });
-      throw new ApiError('limit', MSG.limit, 'finnhub');
+      const msg = via ? 'Gerade fragen viele Mitspieler gleichzeitig Kurse ab (Finnhub erlaubt 60 pro Minute). Neue Kurse kommen gleich automatisch.' : MSG.limit;
+      fhLimiter.pause(via ? 10e3 : 20e3);
+      setStatus('finnhub', 'limit', msg, { until: Date.now() + (via ? 10e3 : 20e3) });
+      throw new ApiError('limit', msg, 'finnhub');
     }
     if (res.status === 403) {
       throw new ApiError('forbidden', 'Diese Daten sind im kostenlosen Finnhub-Tarif nicht enthalten.', 'finnhub');
@@ -226,6 +299,9 @@ async function fhGet(path, params = {}, { priority = 0, key } = {}) {
       throw new ApiError('server', 'Unerwartete Antwort von Finnhub.', 'finnhub');
     }
     if (!key) setStatus('finnhub', 'ok');
+    // Über den Server: Zeitpunkt, zu dem der Server den Kurs bei Finnhub abgerufen hat
+    const at = via ? Number(res.headers.get('X-Fetched-At')) : 0;
+    if (at > 0 && data && typeof data === 'object') Object.defineProperty(data, '__at', { value: at });
     return data;
   }, priority);
 }
@@ -329,7 +405,7 @@ export function fetchQuote(sym, { priority = 0, fresh = false } = {}) {
   if (!fresh && quoteInflight.has(sym)) return quoteInflight.get(sym);
   const p = fhGet('/quote', { symbol: fhSymbol(sym) }, { priority })
     .then((d) => {
-      const q = normalizeQuote(sym, d);
+      const q = normalizeQuote(sym, d, Math.min(d?.__at || Date.now(), Date.now()));
       if (!q) {
         throw new ApiError('nodata', isCrypto(sym)
           ? `Für ${cryptoCode(sym)} gibt es gerade keinen Kurs von der Krypto-Börse Coinbase.`
@@ -560,7 +636,7 @@ export async function fetchProfile(sym, { priority = 10 } = {}) {
 let statusUnavailable = false;
 let lastStatusFetch = 0;
 export async function refreshMarketStatus() {
-  if (statusUnavailable || !keys.finnhub || Date.now() - lastStatusFetch < 5 * 60e3) return;
+  if (statusUnavailable || !hasFinnhub() || Date.now() - lastStatusFetch < 5 * 60e3) return;
   lastStatusFetch = Date.now();
   try {
     market.setRemoteStatus(await fhGet('/stock/market-status', { exchange: 'US' }, { priority: 20 }));
@@ -570,7 +646,7 @@ export async function refreshMarketStatus() {
 }
 let holidaysUnavailable = false;
 export async function refreshHolidays() {
-  if (holidaysUnavailable || !keys.finnhub || Date.now() - market.holidaysFetchedAt() < 7 * 864e5) return;
+  if (holidaysUnavailable || !hasFinnhub() || Date.now() - market.holidaysFetchedAt() < 7 * 864e5) return;
   try {
     const d = await fhGet('/stock/market-holiday', { exchange: 'US' }, { priority: 5 });
     market.setRemoteHolidays(d?.data);
@@ -601,34 +677,39 @@ function tdCount() {
 
 async function tdGet(path, params, { priority = 0, key } = {}) {
   const token = key || keys.twelve;
-  if (!token) throw new ApiError('nokey', 'Für Kursverläufe fehlt der kostenlose Twelve-Data-Schlüssel (Einstellungen).', 'twelve');
-  if (tdUsage().used >= TWELVE_PER_DAY - 5) {
+  const via = !token && server ? server : null;
+  if (!token && !via) throw new ApiError('nokey', 'Für Kursverläufe fehlt der kostenlose Twelve-Data-Schlüssel (Einstellungen).', 'twelve');
+  if (!via && tdUsage().used >= TWELVE_PER_DAY - 5) {
     throw new ApiError('limit', 'Das Tageslimit von Twelve Data (800 Abrufe) ist erreicht. Charts gibt es ab 1:00 Uhr wieder.', 'twelve');
   }
   if (!navigator.onLine) throw new ApiError('offline', 'Keine Internetverbindung – der Kursverlauf kann nicht geladen werden.', 'twelve');
   return tdLimiter.run(async () => {
-    const url = new URL(TD + path);
+    const url = new URL(via ? `${via.url}/td${path}` : TD + path);
     for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
-    url.searchParams.set('apikey', token);
+    if (!via) url.searchParams.set('apikey', token);
     let res;
     try {
-      res = await fetchWithTimeout(url, 15000);
+      res = await fetchWithTimeout(url, 15000, via ? { 'X-Invite': via.invite } : undefined);
     } catch {
-      throw new ApiError('network', 'Twelve Data ist gerade nicht erreichbar.', 'twelve');
+      throw new ApiError('network', via ? MSG.serverDown : 'Twelve Data ist gerade nicht erreichbar.', 'twelve');
     }
-    tdCount();
+    if (via && res.status === 403 && res.headers.get('X-Invite-Error')) throw new ApiError('invite', MSG.invite, 'twelve');
+    if (via && res.status === 503) throw new ApiError('auth', MSG.serverAuth, 'twelve');
+    if (!via) tdCount();
     let data = null;
     try { data = await res.json(); } catch { /* unten behandelt */ }
     const code = data?.status === 'error' ? Number(data.code) || res.status : res.ok ? 0 : res.status;
     if (code === 401 || code === 403) {
       const plan = /plan|upgrade|available starting/i.test(data?.message || '');
       if (plan) throw new ApiError('forbidden', 'Für dieses Symbol gibt es im Gratis-Tarif von Twelve Data keinen Kursverlauf.', 'twelve');
-      if (!key) setStatus('twelve', 'auth', 'Twelve Data hat deinen Schlüssel abgelehnt. Bitte prüfe ihn in den Einstellungen.');
-      throw new ApiError('auth', 'Twelve Data hat den Schlüssel abgelehnt. Bitte prüfe ihn.', 'twelve');
+      if (!key) setStatus('twelve', 'auth', via ? MSG.serverAuth : 'Twelve Data hat deinen Schlüssel abgelehnt. Bitte prüfe ihn in den Einstellungen.');
+      throw new ApiError('auth', via ? MSG.serverAuth : 'Twelve Data hat den Schlüssel abgelehnt. Bitte prüfe ihn.', 'twelve');
     }
     if (code === 429) {
-      tdLimiter.pause(60e3);
-      throw new ApiError('limit', 'Twelve-Data-Limit erreicht (8 Abrufe pro Minute). Der Chart lädt gleich automatisch.', 'twelve');
+      tdLimiter.pause(via ? 20e3 : 60e3);
+      throw new ApiError('limit', via
+        ? 'Gerade laden viele Mitspieler Charts (Twelve Data erlaubt 8 Abrufe pro Minute). Der Chart lädt gleich automatisch.'
+        : 'Twelve-Data-Limit erreicht (8 Abrufe pro Minute). Der Chart lädt gleich automatisch.', 'twelve');
     }
     if (code === 400 || code === 404) throw new ApiError('nodata', 'Für dieses Symbol gibt es keinen Kursverlauf.', 'twelve');
     if (code) throw new ApiError('server', `Twelve Data meldet einen Fehler (${code}).`, 'twelve');

@@ -16,7 +16,7 @@ import * as onboarding from './views/onboarding.js';
 import * as watchlist from './views/watchlist.js';
 import * as lexicon from './views/lexicon.js';
 
-export const APP_VERSION = '1.1.3';
+export const APP_VERSION = '1.2.0';
 
 const ROUTES = [
   { re: /^#?\/?$/, name: 'home', view: home, nav: 'home' },
@@ -69,7 +69,24 @@ function needsOnboarding() {
   return !api.hasFinnhub() || !hasGame();
 }
 
+// Einladungslink …#/einladung/<code>: Code merken, aus der Adresse entfernen, prüfen
+function acceptInviteFromUrl() {
+  const m = /^#\/einladung\/([A-Za-z0-9_-]{12,64})$/.exec(location.hash);
+  if (!m) return false;
+  const code = m[1];
+  history.replaceState(null, '', location.pathname + location.search + '#/');
+  api.testInvite(code)
+    .then(() => {
+      api.setServer({ url: api.DEFAULT_SERVER, invite: code });
+      toast('Einladung angenommen – Kurse kommen jetzt über den Spiel-Server.', 'success');
+      route();
+    })
+    .catch((e) => toast(e.message, 'error'));
+  return true;
+}
+
 function route({ keepScroll = false } = {}) {
+  if (acceptInviteFromUrl()) return route();
   const hash = location.hash || '#/';
   let r = matchRoute(hash);
   if (needsOnboarding()) r = { name: 'onboarding', view: onboarding, nav: null, params: [] };
@@ -147,7 +164,9 @@ function tick() {
   const closedTTL = sess.state === 'closed' ? 10 * 60e3 : 2 * 60e3;
   // Krypto wird rund um die Uhr gehandelt – dort gilt immer der Takt wie bei offener Börse.
   const open = (sym) => regular || isCrypto(sym);
-  for (const sym of visible.keys()) add(sym, 30, open(sym) ? (liveOk ? 45e3 : 15e3) : closedTTL);
+  // Über den Spiel-Server gibt es keine Live-Verbindung: sichtbare Kurse dafür öfter abfragen (der Server bündelt gleiche Abrufe)
+  const pollTTL = api.fhViaServer() ? 8e3 : 15e3;
+  for (const sym of visible.keys()) add(sym, 30, open(sym) ? (liveOk ? 45e3 : pollTTL) : closedTTL);
   if (game) {
     for (const sym of Object.keys(game.positions)) add(sym, 20, open(sym) ? (liveOk ? 90e3 : 60e3) : 15 * 60e3);
     for (const o of trade.openOrders(game)) add(o.sym, 25, open(o.sym) ? (liveOk ? 45e3 : 20e3) : 15 * 60e3);

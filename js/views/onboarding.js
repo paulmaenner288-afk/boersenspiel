@@ -1,4 +1,4 @@
-// Erster Start: Schlüssel eingeben (nur lokal gespeichert) und Startkapital wählen.
+// Erster Start: Einladung annehmen oder eigene Schlüssel eingeben (nur lokal gespeichert), dann Startkapital wählen.
 
 import { el, icon, fmtMoney, fmtPrice, parseNum, setKids, addKids } from '../util.js';
 import * as api from '../api.js';
@@ -16,14 +16,14 @@ export function render(root, { done }) {
   function show(s) {
     step = s;
     setKids(box, 
-      s === 'welcome' ? welcome() : s === 'finnhub' ? keyStep('finnhub') : s === 'twelve' ? keyStep('twelve') : gameStep(),
+      s === 'welcome' ? welcome() : s === 'invite' ? inviteStep() : s === 'finnhub' ? keyStep('finnhub') : s === 'twelve' ? keyStep('twelve') : gameStep(),
     );
     box.querySelector('h1')?.focus?.();
     window.scrollTo(0, 0);
   }
 
   function stepLabel(n) {
-    return firstRun ? el('div', { class: 'step-label', text: `Schritt ${n} von 3` }) : null;
+    return firstRun && !api.fhViaServer() ? el('div', { class: 'step-label', text: `Schritt ${n} von 3` }) : null;
   }
 
   function welcome() {
@@ -33,10 +33,63 @@ export function render(root, { done }) {
       el('p', { class: 'lead', text: 'Investiere Spielgeld in echte Aktien und ETFs – zu echten Kursen der US-Börse. Ohne Risiko, aber mit echtem Börsengefühl.' }),
       el('ul', { class: 'ob-list' },
         el('li', {}, icon('trend'), el('span', { text: 'Echtzeitkurse direkt von der Börse (über Finnhub)' })),
-        el('li', {}, icon('lock'), el('span', { text: 'Deine Schlüssel und dein Spielstand bleiben auf diesem Gerät' })),
+        el('li', {}, icon('lock'), el('span', { text: 'Dein Spielstand bleibt auf diesem Gerät' })),
         el('li', {}, icon('book'), el('span', { text: 'Erklärungen überall, wo du das „i“ siehst – und ein Lexikon mit 80 Begriffen' })),
       ),
-      el('button', { class: 'btn btn-primary btn-block', type: 'button', onclick: () => show('finnhub') }, 'Los geht’s'),
+      el('div', { class: 'ob-actions' },
+        el('button', { class: 'btn btn-primary btn-block', type: 'button', onclick: () => show('invite') }, 'Ich habe eine Einladung'),
+        el('button', { class: 'btn btn-ghost btn-block', type: 'button', onclick: () => show('finnhub') }, 'Mit eigenen API-Schlüsseln starten'),
+      ),
+    );
+  }
+
+  // Einladungslink einfügen (z. B. wenn die App vom Home-Bildschirm aus zum ersten Mal startet)
+  function inviteStep() {
+    const input = el('input', {
+      class: 'input', type: 'text', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false',
+      placeholder: 'Einladungslink einfügen', 'aria-label': 'Einladungslink',
+    });
+    const msg = el('div', { class: 'form-msg', role: 'status', 'aria-live': 'polite' });
+    const submit = el('button', { class: 'btn btn-primary btn-block', type: 'submit' }, 'Einladung annehmen');
+    async function accept() {
+      const code = api.parseInvite(input.value);
+      if (!code) { msg.className = 'form-msg err'; msg.textContent = 'Das sieht nicht wie ein Einladungslink aus. Kopiere den ganzen Link aus der Nachricht.'; return; }
+      submit.disabled = true;
+      msg.className = 'form-msg';
+      msg.textContent = 'Prüfe die Einladung …';
+      try {
+        await api.testInvite(code);
+        api.setServer({ url: api.DEFAULT_SERVER, invite: code });
+        msg.className = 'form-msg ok';
+        msg.textContent = 'Einladung angenommen! Die Kurse kommen jetzt über den Spiel-Server.';
+        setTimeout(() => (hasGame() ? done() : show('game')), 900);
+      } catch (e) {
+        msg.className = 'form-msg err';
+        msg.textContent = e.message;
+      } finally {
+        submit.disabled = false;
+      }
+    }
+    const pasteBtn = navigator.clipboard?.readText
+      ? el('button', {
+        class: 'btn btn-secondary btn-small', type: 'button',
+        onclick: async () => {
+          try {
+            input.value = (await navigator.clipboard.readText()).trim();
+            if (api.parseInvite(input.value)) accept();
+          } catch { input.focus(); }
+        },
+      }, 'Einfügen')
+      : null;
+    return el('section', { class: 'card ob-card' },
+      el('h1', { tabindex: '-1', text: 'Einladung annehmen' }),
+      el('p', { class: 'lead', text: 'Mit einer Einladung spielst du ohne eigene API-Schlüssel: Die Kurse kommen über den Spiel-Server der Person, die dich eingeladen hat.' }),
+      el('form', { class: 'stack', onsubmit: (e) => { e.preventDefault(); accept(); } },
+        el('div', { class: 'key-field' }, input, pasteBtn),
+        msg,
+        submit,
+        el('button', { class: 'btn btn-ghost btn-block', type: 'button', onclick: () => show('welcome') }, 'Zurück'),
+      ),
     );
   }
 
@@ -175,6 +228,31 @@ export function render(root, { done }) {
         fileInput,
         err,
       ),
+      installNote(),
+    );
+  }
+
+  // Nach einer Einladung im Browser: Hinweis zum Installieren. Auf iPad/iPhone hat die installierte
+  // App einen eigenen Speicher – dort wird der Einladungslink dann einmal eingefügt.
+  function installNote() {
+    const srv = api.getServer();
+    const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+    if (!srv || !api.fhViaServer() || standalone) return null;
+    const copyBtn = el('button', {
+      class: 'btn btn-secondary btn-small', type: 'button',
+      onclick: async () => {
+        try {
+          await navigator.clipboard.writeText(api.inviteLink(srv.invite));
+          copyBtn.textContent = 'Kopiert ✓';
+        } catch {
+          copyBtn.textContent = 'Kopieren ging nicht';
+        }
+      },
+    }, 'Einladungslink kopieren');
+    return el('div', { class: 'ob-install' },
+      el('strong', { text: 'Tipp: Als App installieren' }),
+      el('p', { text: 'iPad/iPhone: Teilen → „Zum Home-Bildschirm“. Mac (Safari): Ablage → „Zum Dock hinzufügen“. Fragt die installierte App nach einer Einladung, tippe auf „Ich habe eine Einladung“ und dann auf „Einfügen“ – kopiere den Link vorher hier:' }),
+      copyBtn,
     );
   }
 

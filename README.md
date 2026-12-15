@@ -13,6 +13,10 @@ Die App läuft im Browser und lässt sich auf dem Mac (Safari → „Zum Dock hi
 
 Die Schlüssel stehen **nicht** im Code und nicht in diesem Repository. Die App fragt beim ersten Start danach und speichert sie nur lokal im Browser des jeweiligen Geräts. Auch der Spielstand-Export enthält keine Schlüssel.
 
+## Mitspielen ohne eigene Schlüssel (Einladung)
+
+Wer eigene Schlüssel hinterlegt hat, findet unter **Einstellungen → Freunde einladen** einen Einladungslink. Wer ihn öffnet, spielt ohne eigene Schlüssel: Die Kurse kommen dann über einen kleinen Spiel-Server (Cloudflare Worker). Er hält die Schlüssel als verschlüsselte Secrets und speichert gleiche Abrufe kurz zwischen, damit sich alle Mitspieler die Gratis-Limits teilen können. Ohne gültigen Einladungscode beantwortet der Server keine Anfragen. Der Code im Link wird aus dem Finnhub-Schlüssel berechnet (HMAC) und verrät den Schlüssel nicht. Über den Server werden Kurse etwa alle 8 Sekunden aktualisiert statt live.
+
 ## Spielstand
 
 Der Spielstand wird automatisch auf dem Gerät gespeichert. Unter **Einstellungen → Spielstand** kannst du ihn als Datei sichern und auf einem anderen Gerät importieren, z. B. per AirDrop vom MacBook zum iPad.

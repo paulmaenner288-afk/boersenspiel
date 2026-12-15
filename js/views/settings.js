@@ -24,10 +24,26 @@ export function render(root, { version }) {
   const keysCard = el('section', { class: 'card' });
   function renderKeys() {
     const k = api.getKeys();
+    const srv = api.getServer();
     setKids(keysCard, 
-      el('h2', { class: 'card-title' }, icon('key', { size: 18 }), ' API-Schlüssel'),
-      el('p', { class: 'muted small privacy' }, icon('lock', { size: 14 }), el('span', { text: 'Nur auf diesem Gerät gespeichert – nicht im Code, nicht auf GitHub, nicht im Export.' })),
-      keyRow('Finnhub', 'Echtzeitkurse (Pflicht)', k.finnhub, 'finnhub'),
+      el('h2', { class: 'card-title' }, icon('key', { size: 18 }), srv ? ' Kurse und Schlüssel' : ' API-Schlüssel'),
+      srv ? el('div', { class: 'setting' },
+        el('div', {},
+          el('div', { class: 'server-badge', text: 'Spiel-Server (Einladung)' }),
+          el('div', { class: 'muted small', text: api.fhViaServer()
+            ? 'Kurse und Charts kommen über den Spiel-Server – ohne eigene Schlüssel. Kurse werden alle paar Sekunden aktualisiert.'
+            : 'Eingeladen – genutzt wird aber dein eigener Finnhub-Schlüssel (mit Live-Kursen).' })),
+        el('button', {
+          class: 'btn btn-ghost btn-small', type: 'button',
+          onclick: async () => {
+            if (await confirmDialog({ title: 'Einladung entfernen?', text: k.finnhub ? 'Die App nutzt dann nur noch deine eigenen Schlüssel.' : 'Ohne Einladung brauchst du eigene API-Schlüssel, um weiterzuspielen. Dein Spielstand bleibt erhalten.', confirm: 'Entfernen', danger: true })) {
+              api.setServer(null);
+              renderKeys();
+            }
+          },
+        }, 'Entfernen')) : null,
+      el('p', { class: 'muted small privacy' }, icon('lock', { size: 14 }), el('span', { text: 'Eigene Schlüssel werden nur auf diesem Gerät gespeichert – nicht im Code, nicht auf GitHub, nicht im Export.' })),
+      keyRow('Finnhub', srv ? 'Eigene Echtzeitkurse (optional)' : 'Echtzeitkurse (Pflicht)', k.finnhub, 'finnhub'),
       keyRow('Twelve Data', 'Kursverläufe/Charts (optional)', k.twelve, 'twelve'),
     );
   }
@@ -38,11 +54,12 @@ export function render(root, { version }) {
         el('div', { class: 'muted small', text: `${sub} · ${value ? `•••• ${value.slice(-4)}` : 'nicht hinterlegt'}` })),
       el('div', { class: 'btn-row-inline' },
         el('button', { class: 'btn btn-secondary btn-small', type: 'button', onclick: () => editKey(which, label) }, value ? 'Ändern' : 'Hinzufügen'),
-        value && which === 'twelve' ? el('button', {
+        value && (which === 'twelve' || api.getServer()) ? el('button', {
           class: 'btn btn-ghost btn-small', type: 'button',
           onclick: async () => {
-            if (await confirmDialog({ title: 'Schlüssel entfernen?', text: 'Ohne Twelve-Data-Schlüssel gibt es keine Charts.', confirm: 'Entfernen', danger: true })) {
-              api.setKey('twelve', '');
+            const viaSrv = !!api.getServer();
+            if (await confirmDialog({ title: 'Schlüssel entfernen?', text: viaSrv ? 'Die App nutzt dann den Spiel-Server aus deiner Einladung.' : 'Ohne Twelve-Data-Schlüssel gibt es keine Charts.', confirm: 'Entfernen', danger: true })) {
+              api.setKey(which, '');
               renderKeys();
             }
           },
@@ -85,6 +102,44 @@ export function render(root, { version }) {
     const s = openSheet({ title: `${label}-Schlüssel`, content: form, className: 'sheet-small' });
   }
   renderKeys();
+
+  // Freunde einladen (nur mit eigenem Finnhub-Schlüssel: daraus wird der Einladungscode berechnet)
+  const inviteCard = el('section', { class: 'card' });
+  async function renderInvite() {
+    const k = api.getKeys();
+    inviteCard.hidden = !k.finnhub;
+    if (!k.finnhub) return;
+    const code = await api.inviteCodeFor(k.finnhub);
+    const link = api.inviteLink(code);
+    const state = el('div', { class: 'muted small', text: 'Prüfe den Spiel-Server …' });
+    const copyBtn = el('button', {
+      class: 'btn btn-secondary btn-small', type: 'button',
+      onclick: async () => {
+        try { await navigator.clipboard.writeText(link); toast('Einladungslink kopiert.', 'success', 2000); } catch { toast('Kopieren ging nicht – markiere den Link und kopiere ihn von Hand.', 'error'); }
+      },
+    }, 'Link kopieren');
+    const shareBtn = navigator.share ? el('button', {
+      class: 'btn btn-primary btn-small', type: 'button',
+      onclick: () => navigator.share({ title: 'Börsenspiel', text: 'Spiel mit mir das Börsenspiel – echte Kurse, Spielgeld. Einfach den Link öffnen:', url: link }).catch(() => {}),
+    }, 'Teilen') : null;
+    setKids(inviteCard,
+      el('h2', { class: 'card-title', text: 'Freunde einladen' }),
+      el('p', { class: 'muted small', text: 'Wer diesen Link öffnet, spielt ohne eigene API-Schlüssel: Die Kurse kommen über deinen Spiel-Server, deine Schlüssel bleiben dort. Jeder hat seinen eigenen Spielstand. Teile den Link nur mit Leuten, die du kennst – alle teilen sich deine Gratis-Limits.' }),
+      el('div', { class: 'invite-box' },
+        el('div', { class: 'invite-link', text: link }),
+        el('div', { class: 'invite-actions' }, shareBtn, copyBtn),
+        state),
+    );
+    try {
+      const info = await api.testInvite(code);
+      state.textContent = `Spiel-Server bereit ✓ · Twelve Data heute: ${info.twelveToday} von ${info.twelveDayMax} Abrufen`;
+    } catch (e) {
+      state.textContent = e.code === 'invite'
+        ? 'Der Spiel-Server kennt diesen Code nicht – dort ist ein anderer Finnhub-Schlüssel hinterlegt.'
+        : 'Der Spiel-Server ist noch nicht erreichbar.';
+    }
+  }
+  renderInvite(); // Schlüsseländerungen zeichnen die ganze Seite neu (app.js)
 
   // Spielregeln
   const rules = g.rules;
@@ -214,9 +269,9 @@ export function render(root, { version }) {
     const u = api.usage();
     const st = api.getStatus();
     setKids(statusBox, 
-      el('div', { text: `Finnhub: ${u.finnhubLastMinute} von max. ${api.FINNHUB_PER_MINUTE} Abrufen in der letzten Minute (Limit 60).` }),
-      el('div', { text: `Live-Verbindung: ${st.live.code === 'ok' ? 'verbunden' : st.live.code === 'connecting' ? 'verbindet …' : market.isRegular() ? 'bereit – startet, sobald Kurse angezeigt werden' : 'aus (läuft während der US-Börsenzeit, für Krypto rund um die Uhr)'}` }),
-      el('div', { text: `Twelve Data heute: ${u.twelveToday} von ${api.TWELVE_PER_DAY} Abrufen.` }),
+      el('div', { text: api.fhViaServer() ? `Finnhub: über den Spiel-Server · ${u.finnhubLastMinute} Abrufe von diesem Gerät in der letzten Minute.` : `Finnhub: ${u.finnhubLastMinute} von max. ${api.FINNHUB_PER_MINUTE} Abrufen in der letzten Minute (Limit 60).` }),
+      el('div', { text: api.fhViaServer() ? 'Live-Verbindung: nicht nötig – über den Spiel-Server kommen sichtbare Kurse etwa alle 8 Sekunden.' : `Live-Verbindung: ${st.live.code === 'ok' ? 'verbunden' : st.live.code === 'connecting' ? 'verbindet …' : market.isRegular() ? 'bereit – startet, sobald Kurse angezeigt werden' : 'aus (läuft während der US-Börsenzeit, für Krypto rund um die Uhr)'}` }),
+      el('div', { text: api.tdViaServer() ? 'Twelve Data: über den Spiel-Server (zwischengespeichert, für alle Mitspieler gemeinsam).' : `Twelve Data heute: ${u.twelveToday} von ${api.TWELVE_PER_DAY} Abrufen.` }),
     );
   }
   renderStatus();
@@ -235,7 +290,7 @@ export function render(root, { version }) {
     el('h1', { class: 'page-title', text: 'Einstellungen' }),
     el('div', { class: 'settings-grid' },
       el('div', {}, modeCard, keysCard, rulesCard),
-      el('div', {}, saveCard, helpCard, aboutCard),
+      el('div', {}, inviteCard, saveCard, helpCard, aboutCard),
     ),
   );
   return { keepOnGame: true, destroy: () => clearInterval(statusTimer) };
