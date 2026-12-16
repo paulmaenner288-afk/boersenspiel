@@ -1,12 +1,13 @@
 // Logik-Tests: Börsenzeiten, Orders, Gebühren, Zahlen-Eingabe, Abruf-Begrenzer,
-// Steuer, Hebel & Short, Aufladungen, Sparplan, Verfasser-Code, Lexikon, Depot-Ring.
+// Steuer, Hebel & Short, Aufladungen, Sparplan, Verfasser-Code, Lexikon, Depot-Ring, ETF-Porträts.
 // Verändert keinen Spielstand (nur reine Funktionen mit Test-Objekten).
 
 import * as market from '../js/market.js';
 import { parseNum, fmtClock, round2, fmtMoney, fmtPrice, fmtQty, floorTo, toneOf, setKids } from '../js/util.js';
 import { previewOrder, applyFill, feeFor, orderTriggered, maxBuyAmount, availableCash, reservedCash, roundQty, tradesNow, roundLimit, previewLev, applyLevOpen, applyLevClose, applyDeposit } from '../js/trade.js';
 import { DEFAULT_RULES, parseImport } from '../js/store.js';
-import { localSearch, isCrypto, info, displaySym, unitOf, normType, CRYPTO, ETF_CATEGORIES } from '../js/symbols.js';
+import { localSearch, isCrypto, info, displaySym, unitOf, normType, CRYPTO, ETF_CATEGORIES, MORE_ETFS, POPULAR } from '../js/symbols.js';
+import { ETF_ABOUT, etfAbout } from '../js/etfs.js';
 import { RateLimiter, normalizeQuote, parseTdTime, toMonthly, fhSymbol, rangeFor, parseInvite, inviteCodeFor } from '../js/api.js';
 import * as stats from '../js/stats.js';
 import { normalizeGame } from '../js/store.js';
@@ -149,6 +150,22 @@ t('Krypto: Finnhub-Symbol COINBASE:BTC-USD', fhSymbol('BTC-USD') === 'COINBASE:B
 t('Krypto: Typ bleibt beim Laden erhalten', normType('crypto', 'BTC-USD') === 'crypto' && normType('stock', 'ETH-USD') === 'crypto' && normType('etf', 'SPY') === 'etf');
 t('Krypto-Liste: alle mit Namen', CRYPTO.every((c) => info(c).type === 'crypto' && info(c).name !== c));
 t('ETF-Kategorien: nur bekannte ETFs', ETF_CATEGORIES.every((c) => c.syms.every((x) => info(x).type === 'etf')), ETF_CATEGORIES.flatMap((c) => c.syms.filter((x) => info(x).type !== 'etf')).join(', '));
+{
+  // ETF-Porträts (Kauf-Fenster und „Über diesen ETF“)
+  const etfSyms = [...new Set([...ETF_CATEGORIES.flatMap((c) => c.syms), ...MORE_ETFS, ...POPULAR])].filter((x) => info(x).type === 'etf');
+  const missing = etfSyms.filter((x) => !ETF_ABOUT[x]);
+  t(`ETF-Porträt: alle ${etfSyms.length} ETFs der App haben eins`, etfSyms.length >= 70 && !missing.length, missing.join(', '));
+  const extra = Object.keys(ETF_ABOUT).filter((x) => info(x).type !== 'etf');
+  t('ETF-Porträt: nur für bekannte ETFs', !extra.length, extra.join(', '));
+  const bad = Object.entries(ETF_ABOUT).filter(([, a]) => !a.what || !a.special || a.what.length > 160 || a.special.length > 300
+    || !(a.risk >= 1 && a.risk <= 4) || !(a.cost >= 1 && a.cost <= 4) || !a.see.length || a.see.some((id) => !LEX_BY_ID[id])).map(([k]) => k);
+  t('ETF-Porträt: Texte, Stufen und Lexikon-Verweise gültig', !bad.length, bad.join(', '));
+  t('ETF-Porträt: Kürzel ohne Rücksicht auf Groß-/Kleinschreibung', etfAbout('qqq').known === true && etfAbout('QQQ').idx === 'Nasdaq-100');
+  t('ETF-Porträt: Hebel- und Short-ETFs aus der Suche erkannt', etfAbout('TQQQ', 'ProShares UltraPro QQQ').leveraged && etfAbout('SQQQ', 'ProShares UltraPro Short QQQ').leveraged
+    && etfAbout('SOXL', 'Direxion Daily Semiconductor Bull 3X Shares').leveraged && etfAbout('SH', 'ProShares Short S&P500').leveraged);
+  t('ETF-Porträt: kurz laufende Anleihen („Short-Term“) sind kein Short-ETF', !etfAbout('VCSH', 'Vanguard Short-Term Corporate Bond ETF').leveraged
+    && !etfAbout('SCHO', 'Schwab Short-Term US Treasury ETF').leveraged && etfAbout('VCSH', 'x').known === false);
+}
 const nq = normalizeQuote('BTC-USD', { c: 46505.41, pc: 46000, o: 46000, h: 47000, l: 45900, t: 1797206400 }, 1797250000000);
 t('Krypto-Kurs: Zeit = Abrufzeit (Coinbase liefert nur den Tagesbeginn)', nq.t === 1797250000000 && nq.dayStart === 1797206400000 && nq.price === 46505.41);
 const sq = normalizeQuote('AAPL', { c: 300, pc: 290, t: 1797206400 }, 1797250000000);

@@ -9,7 +9,8 @@ import { info, typeLabel, typeTopic, isCrypto, displaySym, unitOf, CRYPTO_ABOUT 
 import { priceChart } from '../pricechart.js';
 import * as api from '../api.js';
 import * as market from '../market.js';
-import { qNode, avatar, labelInfo, infoBtn, marketPill, cryptoPill, typeBadge, segmented, toast, confirmDialog, fmtClockStart, levBadge } from '../ui.js';
+import { qNode, avatar, labelInfo, infoBtn, marketPill, cryptoPill, typeBadge, segmented, toast, confirmDialog, fmtClockStart, levBadge, etfFacts, lexChips } from '../ui.js';
+import { etfAbout } from '../etfs.js';
 import { openOrderSheet } from './order.js';
 import { openLevSheet } from './levsheet.js';
 
@@ -228,9 +229,19 @@ export function render(root, { params }) {
       return;
     }
     if (type === 'etf') {
-      setKids(aboutCard, 
+      // Kurzporträt: was drinsteckt, das Besondere, Eckdaten und passende Lexikon-Einträge
+      const a = etfAbout(sym, name);
+      const facts = etfFacts(a);
+      setKids(aboutCard,
         el('h2', { class: 'card-title' }, labelInfo('Über diesen ETF', 'etf')),
-        el('p', { class: 'muted', text: `${name} ist ein börsengehandelter Fonds (ETF). Er bündelt viele einzelne Wertpapiere – mit einem Kauf investierst du breit gestreut.` }),
+        el('p', { class: 'etf-what', text: a.what }),
+        a.known ? el('h3', { class: 'small-title', text: 'Das Besondere' }) : null,
+        el('p', { class: a.leveraged ? 'notice notice-warn' : 'muted', text: a.special }),
+        facts.length ? el('div', { class: 'stats etf-stats' }, facts.map(([k, v, sub]) => el('div', { class: 'stat' },
+          el('div', { class: 'k' }, k),
+          el('div', { class: 'v', text: v }),
+          sub ? el('div', { class: 'sub muted small', text: sub }) : null))) : null,
+        lexChips(a.see),
       );
       return;
     }

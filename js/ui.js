@@ -9,6 +9,7 @@ import { typeLabel, isCrypto, cryptoCode, displaySym } from './symbols.js';
 import { coinSvg, etfIssuer, hueOf } from './coins.js';
 import { game } from './store.js';
 import { levState } from './lev.js';
+import { etfAbout, RISK_LEVELS, COST_LEVELS, COST_RANGES } from './etfs.js';
 
 // ---------------- Sheets / Dialoge ----------------
 let openCount = 0;
@@ -134,6 +135,37 @@ export function infoBtn(topic) {
 
 export function labelInfo(text, topic, tag = 'span', cls = '') {
   return el(tag, { class: `with-info ${cls}` }, el('span', { text }), infoBtn(topic));
+}
+
+// ---------------- ETF-Porträt ----------------
+// Knöpfe zu passenden Lexikon-Einträgen (öffnen die Erklärung im Fenster)
+export function lexChips(ids, label = 'Mehr dazu im Lexikon:') {
+  const list = (ids || []).map((id) => LEX_BY_ID[id]).filter(Boolean);
+  if (!list.length) return null;
+  return el('div', { class: 'lex-see' }, el('span', { class: 'muted small', text: label }),
+    ...list.map((e) => el('button', { class: 'chip chip-link', type: 'button', onclick: () => showHelp(e.id) }, e.title)));
+}
+// Eckdaten eines ETFs: [Bezeichnung, Wert, Zusatz]
+export function etfFacts(a) {
+  return [
+    a.idx ? ['Bildet ab', a.idx] : null,
+    a.n ? ['Inhalt', a.n] : null,
+    a.risk ? ['Schwankung', RISK_LEVELS[a.risk - 1]] : null,
+    a.cost ? ['Laufende Kosten', COST_LEVELS[a.cost - 1], COST_RANGES[a.cost - 1]] : null,
+  ].filter(Boolean);
+}
+// Kasten im Kauf-Fenster: Was steckt drin, was ist das Besondere?
+export function etfNote(sym, name) {
+  const a = etfAbout(sym, name);
+  const facts = etfFacts(a);
+  return el('section', { class: `etf-note${a.leveraged ? ' etf-note-warn' : ''}`, 'aria-label': `Über ${displaySym(sym)}` },
+    el('div', { class: 'etf-note-title' }, a.leveraged ? icon('alert', { size: 18 }) : null,
+      el('strong', { text: a.known ? `Das Besondere an ${displaySym(sym)}` : a.leveraged ? 'Achtung: Hebel- oder Short-ETF' : 'Über diesen ETF' })),
+    el('p', { class: 'etf-note-what', text: a.what }),
+    el('p', { text: a.special }),
+    facts.length ? el('ul', { class: 'etf-facts' }, facts.map(([k, v, sub]) => el('li', { title: sub || '' }, el('span', { class: 'k', text: k }), el('span', { class: 'v', text: v })))) : null,
+    lexChips(a.see, 'Mehr dazu:'),
+  );
 }
 
 // ---------------- Toasts ----------------

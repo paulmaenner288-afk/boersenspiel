@@ -8,7 +8,7 @@ import {
   previewOrder, submitMarket, submitConditional, availableCash, availableQty, maxBuyAmount, feeFor, TradeError, tradesNow, qtyDecimals, taxForSale,
 } from '../trade.js';
 import { isCrypto, unitOf, displaySym } from '../symbols.js';
-import { openSheet, segmented, labelInfo, infoBtn, stampParts } from '../ui.js';
+import { openSheet, segmented, labelInfo, infoBtn, stampParts, etfNote } from '../ui.js';
 import { prefs } from '../store.js';
 
 export function openOrderSheet({ sym, name, type, side }) {
@@ -54,8 +54,10 @@ export function openOrderSheet({ sym, name, type, side }) {
   const closedNote = el('div', { class: 'notice notice-info' });
   const errBox = el('div', { class: 'notice notice-error', role: 'alert', hidden: true });
   const confirmBtn = el('button', { class: `btn btn-block ${buy ? 'btn-buy' : 'btn-sell'}`, type: 'submit' });
+  // Beim Kauf eines ETFs: kurz erklären, was drinsteckt und was das Besondere ist
+  const etfBox = buy && type === 'etf' ? etfNote(sym, name) : null;
   const form = el('form', { class: 'order-form stack', onsubmit: (e) => { e.preventDefault(); submit(); } },
-    priceLine, kindCtl, kindHelp, modeCtl,
+    priceLine, etfBox, kindCtl, kindHelp, modeCtl,
     el('div', { class: 'big-field' }, valueInput, unit),
     chips, limitField, summary, closedNote, errBox, confirmBtn,
   );

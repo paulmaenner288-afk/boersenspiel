@@ -18,7 +18,7 @@ import * as watchlist from './views/watchlist.js';
 import * as lexicon from './views/lexicon.js';
 import * as sparen from './views/sparen.js';
 
-export const APP_VERSION = '1.3.1';
+export const APP_VERSION = '1.3.2';
 
 const ROUTES = [
   { re: /^#?\/?$/, name: 'home', view: home, nav: 'home' },
