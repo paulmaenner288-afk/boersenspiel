@@ -52,7 +52,7 @@ export function openLevSheet({ sym, name, type, dir: startDir = 'long' }) {
         dir = v;
         if (!LEVERAGES[dir].includes(lev)) lev = LEVERAGES[dir][0];
         build();
-      }, { label: 'Richtung' }));
+      }, { label: 'Richtung', wrap: true }));
     setKids(levCtl,
       el('div', { class: 'field-label' }, labelInfo('Hebel', 'hebel')),
       segmented(LEVERAGES[dir].map((x) => ({ value: String(x), label: x === 1 ? '1× (ohne Hebel)' : `${x}×` })), String(lev), (v) => { lev = +v; build(); }, { label: 'Hebel' }));

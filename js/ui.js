@@ -68,7 +68,7 @@ export function confirmDialog({ title, text, confirm = 'OK', cancel = 'Abbrechen
   return new Promise((resolve) => {
     let result = false;
     const content = el('div', { class: 'stack' },
-      ...(Array.isArray(text) ? text : [text]).map((t) => el('p', { class: 'muted', text: t })),
+      ...(Array.isArray(text) ? text : [text]).filter(Boolean).map((t) => el('p', { class: 'muted', text: t })),
       extra,
       el('div', { class: 'btn-row' },
         el('button', { class: 'btn btn-secondary', type: 'button', onclick: () => s.close() }, cancel),
@@ -424,8 +424,8 @@ export function emptyState(title, text, action) {
   );
 }
 
-export function segmented(options, value, onChange, { label } = {}) {
-  const wrap = el('div', { class: 'seg-ctl', role: 'group', 'aria-label': label || '' });
+export function segmented(options, value, onChange, { label, wrap: multiLine = false } = {}) {
+  const wrap = el('div', { class: `seg-ctl${multiLine ? ' seg-wrap' : ''}`, role: 'group', 'aria-label': label || '' });
   for (const o of options) {
     const b = el('button', {
       type: 'button', 'aria-pressed': String(o.value === value),

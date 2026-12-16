@@ -251,7 +251,8 @@ export function render(root, { params }) {
   // Kaufen / Verkaufen
   const buyBtn = el('button', { class: 'btn btn-buy', type: 'button', onclick: () => openOrderSheet({ sym, name, type, side: 'buy' }) }, 'Kaufen');
   const sellBtn = el('button', { class: 'btn btn-sell', type: 'button', onclick: () => openOrderSheet({ sym, name, type, side: 'sell' }) }, 'Verkaufen');
-  const levBtn = el('button', { class: 'btn btn-lev', type: 'button', onclick: () => openLevSheet({ sym, name, type }), title: 'Long oder Short mit Hebel' }, icon('bolt', { size: 18 }), 'Hebel/Short');
+  const levBtn = el('button', { class: 'btn btn-lev', type: 'button', onclick: () => openLevSheet({ sym, name, type }), title: 'Long oder Short mit Hebel', 'aria-label': 'Long oder Short mit Hebel' }, icon('bolt', { size: 18 }),
+    el('span', { class: 'btn-lev-label' }, 'Hebel', el('span', { class: 'btn-lev-long', text: '/Short' })));
   const actions = el('div', { class: 'action-bar' }, buyBtn, sellBtn, levBtn);
   function renderActions() {
     sellBtn.disabled = !g.positions[sym];

@@ -18,7 +18,7 @@ import * as watchlist from './views/watchlist.js';
 import * as lexicon from './views/lexicon.js';
 import * as sparen from './views/sparen.js';
 
-export const APP_VERSION = '1.3.0';
+export const APP_VERSION = '1.3.1';
 
 const ROUTES = [
   { re: /^#?\/?$/, name: 'home', view: home, nav: 'home' },
@@ -271,6 +271,9 @@ on('apistatus', () => renderBanner());
 on('toast', (t) => toast(t.text, t.tone, t.ms ?? (t.text.length > 90 ? 8000 : undefined)));
 on('keys', () => { if (current?.name !== 'onboarding') rerender(); });
 
+// Fokusrahmen nur zeigen, solange mit der Tab-Taste navigiert wird (nicht nach Enter oder Klick)
+window.addEventListener('keydown', (e) => { if (e.key === 'Tab') document.documentElement.classList.add('kbd-nav'); }, true);
+window.addEventListener('pointerdown', () => document.documentElement.classList.remove('kbd-nav'), true);
 window.addEventListener('online', () => { renderBanner(); scheduleTick(); });
 window.addEventListener('pagehide', () => lockAuthor());
 window.addEventListener('offline', () => { renderBanner(); api.live.stop(); });

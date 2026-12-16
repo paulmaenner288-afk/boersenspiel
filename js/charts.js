@@ -615,10 +615,13 @@ export function allocationBar(parts, { fmt = (v) => fmtMoney(v) } = {}) {
   return el('div', { class: 'allocation' }, bar, legend);
 }
 
-// Ring-Diagramm (Donut) für die Aufteilung: Abschnitte mit 2 px Lücke, Summe in der Mitte.
-// Überfahren (Maus) oder Antippen eines Abschnitts bzw. einer Legendenzeile zeigt Name, Betrag und Anteil in der Mitte.
-// Gibt { node, update(parts) } zurück – update ändert die vorhandenen Elemente, damit Fokus und Auswahl bleiben.
-// parts: [{ name, sub?, value, color }]
+// Ring-Diagramm (Donut) für die Aufteilung: Abschnitte mit Lücke, Summe in der Mitte.
+// Jede Art (Aktien, ETFs, Krypto, Hebel & Short, Bargeld) ist ein Abschnitt des Rings; der Abschnitt ist
+// in die einzelnen Positionen der Art unterteilt (Abstufungen ihrer Farbe, schmale Lücken dazwischen).
+// Überfahren (Maus) oder Antippen eines Abschnitts bzw. einer Legendenzeile zeigt Name, Betrag und Anteil
+// in der Mitte; erneutes Antippen löst die Auswahl.
+// Gibt { node, update(groups) } zurück – update ändert die vorhandenen Elemente, damit Fokus und Auswahl bleiben.
+// groups: [{ id, name, sub?, color, children?: [{ id, name, value, color? }] }] – ohne children zählt value der Art.
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 // Bogenlängen für das Ring-Diagramm: anteilig, aber jeder Abschnitt mindestens minLen lang
@@ -634,7 +637,28 @@ export function ringLengths(values, circumference, minLen) {
   lens = lens.map((l, i) => (small[i] ? minLen : l - (extra * l) / bigSum));
   return lens;
 }
-export function allocationRing({ fmt = (v) => fmtMoney(v), label = 'Aufteilung', centerTitle = 'Gesamt', size = 184, thickness = 26 } = {}) {
+
+// Abschnitte des Rings: jede Art anteilig (mindestens minGroup lang), darin ihre Positionen anteilig
+// (mindestens minChild lang). Liefert die Arten mit Summe und die Abschnitte mit Anfang und Länge.
+export function ringSegments(groups, circumference, { minGroup = 6, minChild = 4 } = {}) {
+  const gs = [];
+  for (const g of groups || []) {
+    const kids = (g.children ? g.children : [g]).filter((c) => c.value > 0);
+    const value = kids.reduce((s, c) => s + c.value, 0);
+    if (value > 0) gs.push({ ...g, kids, value });
+  }
+  const total = gs.reduce((s, g) => s + g.value, 0);
+  const glens = ringLengths(gs.map((g) => g.value), circumference, minGroup);
+  const segs = [];
+  let at = 0;
+  gs.forEach((g, i) => {
+    const lens = ringLengths(g.kids.map((c) => c.value), glens[i], Math.min(minChild, glens[i] / g.kids.length));
+    g.kids.forEach((c, j) => { segs.push({ g, c, start: at, len: lens[j] }); at += lens[j]; });
+  });
+  return { total, groups: gs, segs };
+}
+
+export function allocationRing({ fmt = (v) => fmtMoney(v), label = 'Aufteilung', centerTitle = 'Gesamt', size = 184, thickness = 26, gapGroup = 3, gapChild = 1.5 } = {}) {
   const c0 = size / 2;
   const r = (size - thickness) / 2;
   const C = 2 * Math.PI * r;
@@ -648,271 +672,133 @@ export function allocationRing({ fmt = (v) => fmtMoney(v), label = 'Aufteilung',
   const cName = el('div', { class: 'ring-name' });
   const cVal = el('div', { class: 'ring-val num' });
   const cPct = el('div', { class: 'ring-pct num' });
-  const wrap = el('div', { class: 'ring-wrap', role: 'img', style: { width: `${size}px`, height: `${size}px` } },
-    svg, el('div', { class: 'ring-center', style: { inset: `${thickness + 6}px` } }, cName, cVal, cPct));
+  const center = el('div', { class: 'ring-center', style: { inset: `${thickness + 6}px` } }, cName, cVal, cPct);
+  const wrap = el('div', { class: 'ring-wrap', role: 'img', style: { width: `${size}px`, height: `${size}px` } }, svg, center);
   const legend = el('ul', { class: 'seg-legend ring-legend' });
   const node = el('div', { class: 'ring-layout' }, wrap, legend);
-  let parts = [];
-  let total = 0;
-  let active = null;
+  let lay = { total: 0, groups: [], segs: [] };
+  let active = null; // id einer Art oder einer Position
   let pinned = false;
   let keys = '';
+  let leaveTimer = 0;
+  let fitted = false;
 
-  const shareText = (p) => fmtPct(total ? p.value / total : 0, { sign: false, decimals: 1 });
-  function show() {
-    const p = parts.find((x) => x.name === active);
-    if (!p) active = null;
-    cName.textContent = p ? p.name : centerTitle;
-    cVal.textContent = fmt(p ? p.value : total);
-    cPct.textContent = p ? shareText(p) : '';
-    node.classList.toggle('has-active', !!p);
-    for (const n of node.querySelectorAll('[data-name]')) n.classList.toggle('is-active', n.dataset.name === active);
-  }
-  const hover = (name) => { if (!pinned) { active = name; show(); } };
-  const toggle = (name) => {
-    if (pinned && active === name) { pinned = false; active = null; } else { pinned = true; active = name; }
-    show();
-  };
-  const handlers = (name) => ({
-    onpointerenter: (e) => { if (e.pointerType === 'mouse') hover(name); },
-    onpointerleave: (e) => { if (e.pointerType === 'mouse') hover(null); },
-    onclick: () => toggle(name),
-  });
-
-  function build() {
-    grp.replaceChildren();
-    for (const p of parts) {
-      const c = document.createElementNS(SVG_NS, 'circle');
-      for (const [k, v] of Object.entries({ cx: c0, cy: c0, r, fill: 'none', 'stroke-width': thickness, class: 'ring-seg' })) c.setAttribute(k, String(v));
-      c.dataset.name = p.name;
-      const h = handlers(p.name);
-      c.addEventListener('pointerenter', h.onpointerenter);
-      c.addEventListener('pointerleave', h.onpointerleave);
-      c.addEventListener('click', h.onclick);
-      grp.append(c);
-    }
-    setKids(legend, ...parts.map((p) => {
-      const h = handlers(p.name);
-      return el('li', {
-        tabindex: '0', dataset: { name: p.name }, ...h,
-        onfocus: () => hover(p.name), onblur: () => hover(null),
-        onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(p.name); } },
-      },
-      el('span', { class: 'swatch' }),
-      el('span', { class: 'lg-name' }, el('strong', { class: 'lg-title' }), el('span', { class: 'muted lg-sub' })),
-      el('span', { class: 'lg-pct num' }));
-    }));
-  }
-
-  function update(next) {
-    parts = (next || []).filter((p) => p.value > 0);
-    total = parts.reduce((s, p) => s + p.value, 0);
-    const k = parts.map((p) => p.name).join('|');
-    if (k !== keys) { keys = k; build(); }
-    const gap = parts.length > 1 ? 2 : 0;
-    const lens = ringLengths(parts.map((p) => p.value), C, gap + 2);
-    let acc = 0;
-    const segs = grp.children;
-    parts.forEach((p, i) => {
-      const len = lens[i];
-      const vis = Math.max(0.5, len - gap);
-      segs[i].setAttribute('stroke', p.color);
-      segs[i].setAttribute('stroke-dasharray', `${vis.toFixed(2)} ${C.toFixed(2)}`);
-      segs[i].setAttribute('stroke-dashoffset', String(-(acc + gap / 2)));
-      acc += len;
-      const li = legend.children[i];
-      li.querySelector('.swatch').style.background = p.color;
-      li.querySelector('.lg-title').textContent = p.name;
-      li.querySelector('.lg-sub').textContent = [p.sub, fmt(p.value)].filter(Boolean).join(' · ');
-      li.querySelector('.lg-pct').textContent = shareText(p);
-      li.setAttribute('aria-label', `${p.name}: ${fmt(p.value)}, ${shareText(p)}`);
-    });
-    wrap.setAttribute('aria-label', `${label}: ${parts.map((p) => `${p.name} ${shareText(p)}`).join(', ')}`);
-    show();
-  }
-  return { node, update };
-}
-
-// ---------------- Ring in zwei Ebenen (Sunburst) ----------------
-// Innen die Kategorien (Aktien, ETFs, Krypto, Hebel & Short, Bargeld), außen jede Kategorie aufgeteilt
-// nach einzelnen Positionen. Überfahren bzw. Antippen eines Abschnitts oder einer Legendenzeile zeigt
-// Name, Betrag und Anteil in der Mitte; erneutes Antippen löst die Auswahl.
-// groups: [{ id, name, color, children: [{ id, name, sub, value, color? }] }] – Wert der Gruppe = Summe der Kinder.
-
-// Pfad eines Ringabschnitts (Winkel im Bogenmaß, 0 = oben, im Uhrzeigersinn)
-export function arcPath(cx, cy, r0, r1, a0, a1) {
-  const f = (v) => +v.toFixed(2);
-  if (a1 - a0 >= 2 * Math.PI - 1e-6) {
-    return `M${f(cx - r1)} ${f(cy)}a${f(r1)} ${f(r1)} 0 1 0 ${f(2 * r1)} 0a${f(r1)} ${f(r1)} 0 1 0 ${f(-2 * r1)} 0Z`
-      + `M${f(cx - r0)} ${f(cy)}a${f(r0)} ${f(r0)} 0 1 1 ${f(2 * r0)} 0a${f(r0)} ${f(r0)} 0 1 1 ${f(-2 * r0)} 0Z`;
-  }
-  const p = (r, a) => `${f(cx + r * Math.sin(a))} ${f(cy - r * Math.cos(a))}`;
-  const large = a1 - a0 > Math.PI ? 1 : 0;
-  return `M${p(r1, a0)}A${f(r1)} ${f(r1)} 0 ${large} 1 ${p(r1, a1)}L${p(r0, a1)}A${f(r0)} ${f(r0)} 0 ${large} 0 ${p(r0, a0)}Z`;
-}
-
-// Winkel für Gruppen und Kinder: anteilig, sehr kleine Anteile bleiben sichtbar.
-export function sunburstLayout(groups, { minIn = 0.07, minOut = 0.05 } = {}) {
-  const gs = groups.map((g) => ({ ...g, value: g.children.reduce((s, c) => s + c.value, 0) })).filter((g) => g.value > 0);
-  const total = gs.reduce((s, g) => s + g.value, 0);
-  const spans = ringLengths(gs.map((g) => g.value), 2 * Math.PI, minIn);
-  let a = 0;
-  return {
-    total,
-    groups: gs.map((g, i) => {
-      const a0 = a;
-      const a1 = a + spans[i];
-      a = a1;
-      const cs = ringLengths(g.children.map((c) => c.value), a1 - a0, Math.min(minOut, (a1 - a0) / Math.max(1, g.children.length)));
-      let b = a0;
-      return {
-        ...g, a0, a1,
-        children: g.children.map((c, j) => {
-          const c0 = b;
-          b += cs[j];
-          return { ...c, a0: c0, a1: b };
-        }),
-      };
-    }),
-  };
-}
-
-export function sunburst({ fmt = (v) => fmtMoney(v), label = 'Aufteilung', centerTitle = 'Gesamt', size = 224, inner = 26, outer = 17, ringGap = 3, legendChildren = true } = {}) {
-  const c0 = size / 2;
-  const rO1 = size / 2 - 1;
-  const rO0 = rO1 - outer;
-  const rI1 = rO0 - ringGap;
-  const rI0 = rI1 - inner;
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('viewBox', `0 0 ${size} ${size}`);
-  svg.setAttribute('class', 'ring-svg');
-  svg.setAttribute('aria-hidden', 'true');
-  const gIn = document.createElementNS(SVG_NS, 'g');
-  const gOut = document.createElementNS(SVG_NS, 'g');
-  svg.append(gIn, gOut);
-  const cName = el('div', { class: 'ring-name' });
-  const cVal = el('div', { class: 'ring-val num' });
-  const cPct = el('div', { class: 'ring-pct num' });
-  const cSub = el('div', { class: 'ring-sub' });
-  const inset = Math.round(size / 2 - rI0 + 6);
-  const wrap = el('div', { class: 'ring-wrap', role: 'img', style: { width: `${size}px`, height: `${size}px` } },
-    svg, el('div', { class: 'ring-center', style: { inset: `${inset}px` } }, cName, cVal, cPct, cSub));
-  const legend = el('ul', { class: 'sb-legend' });
-  const node = el('div', { class: 'ring-layout sunburst' }, wrap, legend);
-  let lay = { total: 0, groups: [] };
-  let active = null; // id einer Gruppe oder eines Kindes
-  let pinned = false;
-  let keys = '';
-  const pct = (v) => fmtPct(lay.total ? v / lay.total : 0, { sign: false, decimals: 1 });
-
-  function find(id) {
+  const share = (v) => fmtPct(lay.total ? v / lay.total : 0, { sign: false, decimals: 1 });
+  const find = (id) => {
     for (const g of lay.groups) {
-      if (g.id === id) return { g, c: null };
-      const c = g.children.find((x) => x.id === id);
+      if (g.id === id) return { g };
+      const c = g.kids.find((k) => k.id === id);
       if (c) return { g, c };
     }
     return null;
+  };
+
+  // Text in der Mitte notfalls verkleinern, damit er nie in den Ring ragt: jede Zeile höchstens so breit
+  // wie der freie Innenkreis auf ihrer Höhe (mit 5 px Luft zum Ring)
+  const range = document.createRange();
+  function fit() {
+    const wb = wrap.getBoundingClientRect();
+    if (!wb.width) return;
+    const cy = wb.top + wb.height / 2;
+    const R = (size / 2 - thickness - 5) * (wb.width / size);
+    for (const n of [cName, cVal, cPct]) {
+      n.style.fontSize = '';
+      if (!n.textContent) continue;
+      range.selectNodeContents(n);
+      const b = range.getBoundingClientRect();
+      const dy = Math.max(Math.abs(b.top + b.height * 0.2 - cy), Math.abs(b.bottom - b.height * 0.2 - cy));
+      const room = 2 * Math.sqrt(Math.max(0, R * R - dy * dy));
+      if (b.width > room) n.style.fontSize = `${Math.max(9, (parseFloat(getComputedStyle(n).fontSize) * room) / b.width - 0.1).toFixed(1)}px`;
+    }
   }
+
   function show() {
     const hit = active ? find(active) : null;
     if (!hit) active = null;
     const item = hit ? hit.c || hit.g : null;
     cName.textContent = item ? item.name : centerTitle;
     cVal.textContent = fmt(item ? item.value : lay.total);
-    cPct.textContent = item ? pct(item.value) : '';
-    cSub.textContent = hit?.c && hit.g.children.length > 1 ? `${fmtPct(hit.c.value / hit.g.value, { sign: false, decimals: 0 })} von ${hit.g.name}` : '';
+    cPct.textContent = item ? share(item.value) : '';
     node.classList.toggle('has-active', !!hit);
-    for (const n of node.querySelectorAll('[data-id]')) {
-      const id = n.dataset.id;
-      const on = !!hit && (id === active || (hit.c ? id === hit.g.id : n.dataset.group === hit.g.id));
-      n.classList.toggle('is-active', on);
-    }
+    for (const n of grp.children) n.classList.toggle('is-active', !!hit && (hit.c ? n.dataset.id === hit.c.id : n.dataset.group === hit.g.id));
+    for (const li of legend.children) li.classList.toggle('is-active', !!hit && li.dataset.id === hit.g.id);
+    fit();
   }
-  const hover = (id) => { if (!pinned) { active = id; show(); } };
+  // Beim Wechsel zwischen zwei Abschnitten (über die Lücke) springt die Mitte nicht kurz auf die Summe
+  const hover = (id) => {
+    if (pinned) return;
+    clearTimeout(leaveTimer);
+    if (id == null) {
+      leaveTimer = setTimeout(() => { if (!pinned && active != null) { active = null; show(); } }, 90);
+      return;
+    }
+    if (active !== id) { active = id; show(); }
+  };
   const toggle = (id) => {
+    clearTimeout(leaveTimer);
     if (pinned && active === id) { pinned = false; active = null; } else { pinned = true; active = id; }
     show();
   };
-  function bind(n, id) {
+  const bind = (n, id) => {
     n.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') hover(id); });
     n.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') hover(null); });
     n.addEventListener('click', () => toggle(id));
-  }
-  function seg(group, id, gid) {
-    const p = document.createElementNS(SVG_NS, 'path');
-    p.setAttribute('class', 'ring-seg');
-    p.dataset.id = id;
-    if (gid) p.dataset.group = gid;
-    bind(p, id);
-    group.append(p);
-    return p;
-  }
-  function legendRow(item, cls, gid) {
-    const li = el('li', {
-      class: cls, tabindex: '0', dataset: gid ? { id: item.id, group: gid } : { id: item.id },
-      onfocus: () => hover(item.id), onblur: () => hover(null),
-      onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(item.id); } },
-    },
-    el('span', { class: 'swatch' }),
-    el('span', { class: 'lg-name' }, el('strong', { class: 'lg-title' }), el('span', { class: 'muted lg-sub' })),
-    el('span', { class: 'lg-val num' }),
-    el('span', { class: 'lg-pct num' }));
-    bind(li, item.id);
-    return li;
-  }
+  };
+
   function build() {
-    gIn.replaceChildren();
-    gOut.replaceChildren();
-    const rows = [];
-    for (const g of lay.groups) {
-      seg(gIn, g.id);
-      for (const c of g.children) seg(gOut, c.id, g.id);
-      rows.push(legendRow(g, 'sb-group'));
-      if (legendChildren && (g.children.length > 1 || g.children[0]?.name !== g.name)) for (const c of g.children) rows.push(legendRow(c, 'sb-child', g.id));
+    grp.replaceChildren();
+    for (const s of lay.segs) {
+      const c = document.createElementNS(SVG_NS, 'circle');
+      for (const [k, v] of Object.entries({ cx: c0, cy: c0, r, fill: 'none', 'stroke-width': thickness, class: 'ring-seg' })) c.setAttribute(k, String(v));
+      c.dataset.id = s.c.id;
+      c.dataset.group = s.g.id;
+      bind(c, s.c === s.g || !s.g.children ? s.g.id : s.c.id);
+      grp.append(c);
     }
-    setKids(legend, ...rows);
+    setKids(legend, ...lay.groups.map((g) => {
+      const li = el('li', {
+        tabindex: '0', dataset: { id: g.id },
+        onfocus: () => hover(g.id), onblur: () => hover(null),
+        onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(g.id); } },
+      },
+      el('span', { class: 'swatch' }),
+      el('span', { class: 'lg-name' }, el('strong', { class: 'lg-title' }), el('span', { class: 'muted lg-sub' })),
+      el('span', { class: 'lg-pct num' }));
+      bind(li, g.id);
+      return li;
+    }));
   }
-  const colorOf = (g, c, j) => c.color || (j === 0 ? g.color : `color-mix(in oklab, ${g.color} ${TINTS[j % TINTS.length]}%, white)`);
+
   function update(groups) {
-    lay = sunburstLayout((groups || []).map((g) => ({ ...g, children: (g.children || []).filter((c) => c.value > 0) })));
-    const k = lay.groups.map((g) => `${g.id}:${g.children.map((c) => c.id).join(',')}`).join('|');
+    lay = ringSegments(groups, C, { minGroup: gapGroup + 3, minChild: gapChild + 2.5 });
+    const k = `${lay.groups.map((g) => g.id).join('|')}#${lay.segs.map((s) => s.c.id).join('|')}`;
     if (k !== keys) { keys = k; build(); }
-    const gapIn = lay.groups.length > 1 ? 2.5 / rI1 : 0;
-    const segsIn = gIn.children;
-    const segsOut = gOut.children;
-    let oi = 0;
-    lay.groups.forEach((g, i) => {
-      const p = segsIn[i];
-      const a0 = g.a0 + gapIn / 2;
-      const a1 = Math.max(a0 + 0.004, g.a1 - gapIn / 2);
-      p.setAttribute('d', arcPath(c0, c0, rI0, rI1, a0, a1));
-      p.style.fill = g.color;
-      const gapOut = lay.groups.length + g.children.length > 2 ? 2 / rO1 : 0;
-      g.children.forEach((c, j) => {
-        const q = segsOut[oi++];
-        const b0 = c.a0 + gapOut / 2;
-        const b1 = Math.max(b0 + 0.004, c.a1 - gapOut / 2);
-        q.setAttribute('d', arcPath(c0, c0, rO0, rO1, b0, b1));
-        q.style.fill = colorOf(g, c, j);
-      });
+    const n = lay.segs.length;
+    // Lücke vor Abschnitt i: zwischen zwei Arten breiter als zwischen zwei Positionen derselben Art
+    const gapBefore = (i) => (n < 2 ? 0 : lay.segs[(i - 1 + n) % n].g === lay.segs[i].g ? gapChild : gapGroup);
+    lay.segs.forEach((s, i) => {
+      const before = gapBefore(i) / 2;
+      const vis = Math.max(0.5, s.len - before - gapBefore((i + 1) % n) / 2);
+      const c = grp.children[i];
+      c.setAttribute('stroke', s.c.color || s.g.color);
+      c.setAttribute('stroke-dasharray', `${vis.toFixed(2)} ${C.toFixed(2)}`);
+      c.setAttribute('stroke-dashoffset', (-(s.start + before)).toFixed(2));
     });
-    for (const li of legend.children) {
-      const hit = find(li.dataset.id);
-      if (!hit) continue;
-      const item = hit.c || hit.g;
-      const j = hit.c ? hit.g.children.indexOf(hit.c) : -1;
-      li.querySelector('.swatch').style.background = hit.c ? colorOf(hit.g, hit.c, j) : hit.g.color;
-      li.querySelector('.lg-title').textContent = item.name;
-      li.querySelector('.lg-sub').textContent = item.sub || '';
-      li.querySelector('.lg-val').textContent = fmt(item.value);
-      li.querySelector('.lg-pct').textContent = pct(item.value);
-      li.setAttribute('aria-label', `${item.name}: ${fmt(item.value)}, ${pct(item.value)}`);
-    }
-    wrap.setAttribute('aria-label', `${label}: ${lay.groups.map((g) => `${g.name} ${pct(g.value)}${g.children.length > 1 ? ` (${g.children.map((c) => `${c.name} ${pct(c.value)}`).join(', ')})` : ''}`).join('; ')}`);
+    lay.groups.forEach((g, i) => {
+      const li = legend.children[i];
+      li.querySelector('.swatch').style.background = g.color;
+      li.querySelector('.lg-title').textContent = g.name;
+      li.querySelector('.lg-sub').textContent = [fmt(g.value), g.sub].filter(Boolean).join(' · ');
+      li.querySelector('.lg-pct').textContent = share(g.value);
+      li.setAttribute('aria-label', `${g.name}: ${fmt(g.value)}, ${share(g.value)}${g.sub ? `, ${g.sub}` : ''}`);
+    });
+    wrap.setAttribute('aria-label', `${label}: ${lay.groups.map((g) => `${g.name} ${share(g.value)}${g.kids.length > 1 ? ` (${g.kids.map((c) => `${c.name} ${share(c.value)}`).join(', ')})` : ''}`).join('; ')}`);
     show();
+    if (!fitted) { fitted = true; requestAnimationFrame(fit); document.fonts?.ready?.then(fit); }
   }
   return { node, update };
 }
+
 // Abstufungen der Kategoriefarbe für die einzelnen Positionen (abwechselnd kräftig/hell)
 const TINTS = [100, 64, 84, 48, 92, 56, 76, 40];
 // Farbe einer Position innerhalb ihrer Kategorie (Stufe 0 = volle Kategoriefarbe)

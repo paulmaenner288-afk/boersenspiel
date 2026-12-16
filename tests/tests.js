@@ -18,7 +18,7 @@ import { taxRates, computeYear, bookTax, saleRealization, heldOverYear, partialE
 import { levState, liqPrice, closeAmounts, finCost, finPerDay, moveToCloseOut, CLOSE_OUT, WARN_AT, LEVERAGES } from '../js/lev.js';
 import { normCode, checkCode, hashCode, waitAfter, AUTHOR_SPEC, MAX_DEPOSIT } from '../js/author.js';
 import { savingsPlan, grundzulage } from '../js/views/sparen.js';
-import { sunburstLayout, arcPath, tint, TINT_COUNT } from '../js/charts.js';
+import { ringSegments, tint, TINT_COUNT } from '../js/charts.js';
 import { tradeMarkers, refLinesFor, isUpTrade, tradeTitle } from '../js/marks.js';
 import { typeGroups, CATS } from '../js/views/depot.js';
 import * as lexView from '../js/views/lexicon.js';
@@ -515,16 +515,19 @@ t('Import: kaputte Datei wird abgelehnt', !!junk, junk);
 
 // ---------- Depot-Ring & Markierungen ----------
 {
-  const lay = sunburstLayout([
+  const lay = ringSegments([
     { id: 'a', children: [{ id: 'x', value: 30 }, { id: 'y', value: 10 }] },
     { id: 'b', children: [{ id: 'z', value: 60 }] },
     { id: 'c', children: [{ id: 'leer', value: 0 }] },
-  ]);
-  const full = lay.groups.at(-1).a1;
-  t('Ring: innen Kategorien, außen Positionen – lückenlos um den Kreis', lay.groups.length === 2 && Math.abs(full - 2 * Math.PI) < 1e-9 && Math.abs(lay.groups[0].a1 / (2 * Math.PI) - 0.4) < 1e-9);
-  const ga = lay.groups[0];
-  t('Ring: Positionen liegen innerhalb ihrer Kategorie', Math.abs(ga.children[0].a0 - ga.a0) < 1e-9 && Math.abs(ga.children.at(-1).a1 - ga.a1) < 1e-9 && ga.children[0].a1 - ga.children[0].a0 > ga.children[1].a1 - ga.children[1].a0);
-  t('Ring: Bogen-Pfad ist gültig', /^M[\d. -]+A/.test(arcPath(50, 50, 20, 40, 0, 1)) || /^M/.test(arcPath(50, 50, 20, 40, 0, 1)));
+    { id: 'd', value: 0 },
+  ], 100);
+  const end = lay.segs.at(-1);
+  t('Ring: ein Ring, jede Art ein Abschnitt – lückenlos um den Kreis', lay.groups.length === 2 && lay.segs.length === 3 && Math.abs(end.start + end.len - 100) < 1e-9 && lay.total === 100);
+  t('Ring: Art ist in ihre Positionen unterteilt (anteilig, innerhalb ihres Abschnitts)', lay.segs[0].g.id === 'a' && lay.segs[1].g.id === 'a' && lay.segs[2].g.id === 'b' && Math.abs(lay.segs[0].len - 30) < 1e-9 && Math.abs(lay.segs[1].start - 30) < 1e-9 && Math.abs(lay.segs[2].start - 40) < 1e-9);
+  const lone = ringSegments([{ id: 'cash', value: 500 }], 100);
+  t('Ring: Art ohne Positionen ist ein ganzer Abschnitt', lone.segs.length === 1 && lone.segs[0].len === 100 && lone.total === 500);
+  const tinyKids = ringSegments([{ id: 'a', children: [{ id: 'p', value: 0.01 }, { id: 'q', value: 99.99 }] }, { id: 'b', value: 100 }], 100, { minGroup: 6, minChild: 4 });
+  t('Ring: winzige Position bleibt sichtbar, ohne den Abschnitt der Art zu verlassen', tinyKids.segs[0].len >= 4 - 1e-9 && Math.abs(tinyKids.segs[0].len + tinyKids.segs[1].len - 50) < 1e-9);
   t('Ring: kräftige Kategoriefarben inkl. Bargeld, abgestufte Positionsfarben', CATS.length === 5 && CATS.some((c) => c.id === 'cash' && c.color.includes('--cat-cash')) && tint('red', 0) === 'red' && tint('red', 1).startsWith('color-mix') && TINT_COUNT === 8);
   // viele Positionen: höchstens 8 je Kategorie, Rest als „Weitere“
   const many = {};
@@ -536,6 +539,7 @@ t('Import: kaputte Datei wird abgelehnt', !!junk, junk);
   t('Ring mit vielen Positionen: 14 Aktien → 7 einzeln + „Weitere“', st.children.length === 8 && st.children.at(-1).name === 'Weitere' && /7 Positionen/.test(st.children.at(-1).sub), `${st.children.length} / ${st.children.at(-1).sub}`);
   const slotsBefore = JSON.stringify(gg.colorSlots);
   typeGroups(gg, { cash: 1000 });
+  t('Ring: Legende nennt die Anzahl der Werte je Art', st.sub === '14 Werte' && groups.find((x) => x.id === 'crypto').sub === '1 Wert' && groups.find((x) => x.id === 'cash').sub === '', `${st.sub}`);
   t('Ring: Farbe je Position bleibt beim Neuzeichnen gleich', JSON.stringify(gg.colorSlots) === slotsBefore && groups.find((x) => x.id === 'cash').children[0].value === 1000);
   // Käufe im Chart
   const gm = { positions: { AAPL: { qty: 3, cost: 900 } }, lev: [{ id: 'p', sym: 'AAPL', dir: 'short', lev: 2, qty: 1, entry: 300, margin: 150, openedAt: Date.now() }], transactions: [

@@ -292,7 +292,7 @@ export function render(root, { version }) {
         el('span', { class: 'muted small', text: `${LEXICON.length} Begriffe von „Aktie“ bis „Zinseszins“ – ausführlich oder einfach erklärt` })),
       icon('chevron', { size: 18 })),
     el('h3', { class: 'help-sub', text: 'So funktioniert die App' }),
-    el('div', { class: 'help-grid' }, Object.entries(HELP).filter(([k]) => !HELP_TO_LEX[k]).map(([k, h]) => el('button', { class: 'help-link', type: 'button', onclick: () => showHelp(k) }, h.title))),
+    el('div', { class: 'help-grid' }, Object.entries(HELP).filter(([k]) => !HELP_TO_LEX[k] && k !== 'aufladung').map(([k, h]) => el('button', { class: 'help-link', type: 'button', onclick: () => showHelp(k) }, h.title))),
   );
 
   // Verfasser: Spielgeld aufladen (nur mit dem geheimen Code; danach im Arbeitsspeicher entsperrt)
@@ -314,7 +314,6 @@ export function render(root, { version }) {
     const list = (g.deposits || []).slice(-5).reverse();
     setKids(authorCard,
       el('h2', { class: 'card-title' }, icon('key', { size: 18 }), ' Verfasser', el('span', { class: 'badge badge-buy author-on', text: 'entsperrt' })),
-      el('p', { class: 'muted small', text: 'Lade Spielgeld auf das Bargeld dieses Spielstands auf. Jede Aufladung erscheint im Verlauf als „Aufladung durch Verfasser“ und zählt nicht als Gewinn – Performance und Rendite rechnen sie heraus.' }),
       el('form', {
         class: 'author-form',
         onsubmit: async (e) => {
@@ -322,7 +321,7 @@ export function render(root, { version }) {
           const v = Math.round((parseNum(amount.value) || 0) * 100) / 100;
           if (!(v > 0)) { msg.className = 'form-msg err'; msg.textContent = 'Bitte gib einen Betrag ein.'; return; }
           if (v > MAX_DEPOSIT) { msg.className = 'form-msg err'; msg.textContent = `Höchstens ${fmtMoney(MAX_DEPOSIT, { decimals: 0 })} pro Aufladung.`; return; }
-          const ok = await confirmDialog({ title: `${fmtMoney(v)} aufladen?`, text: ['Der Betrag kommt sofort auf das Bargeld dieses Spielstands.', 'Im Verlauf steht „Aufladung durch Verfasser“. Gewinn, Performance und Rendite bleiben unverändert.'], confirm: 'Aufladen' });
+          const ok = await confirmDialog({ title: `${fmtMoney(v)} aufladen?`, confirm: 'Aufladen' });
           if (!ok) return;
           try {
             deposit(v);
@@ -341,7 +340,7 @@ export function render(root, { version }) {
       list.length
         ? el('div', { class: 'author-list' }, el('div', { class: 'small strong', text: `Bisher aufgeladen: ${fmtMoney(depositsTotal(g))}` }),
           el('ul', { class: 'plain-list' }, list.map((d) => el('li', { class: 'muted small', text: `${fmtDateTime(d.t)} Uhr · +${fmtMoney(d.amount)}` }))))
-        : el('p', { class: 'muted small', text: 'Noch keine Aufladungen in diesem Spielstand.' }),
+        : null,
       el('div', { class: 'btn-row-inline author-end' },
         el('button', { class: 'btn btn-secondary btn-small', type: 'button', onclick: () => { lockAuthor(); renderAuthor(); toast('Verfasser-Bereich gesperrt.', 'info', 2500); } }, icon('lock', { size: 16 }), 'Sperren')),
     );
@@ -360,7 +359,6 @@ export function render(root, { version }) {
     };
     setKids(authorCard,
       el('h2', { class: 'card-title' }, icon('lock', { size: 18 }), ' Verfasser'),
-      el('p', { class: 'muted small', text: 'Nur für den Verfasser der App: Mit dem geheimen Code lässt sich Spielgeld aufladen – auch auf dem Gerät eines Freundes. Der Code ist nirgends im Klartext gespeichert.' }),
       el('form', {
         class: 'author-row',
         onsubmit: async (e) => {

@@ -6,7 +6,7 @@ import { valuation } from '../trade.js';
 import { POPULAR, POPULAR_CRYPTO, info } from '../symbols.js';
 import { showTab } from './search.js';
 import { LEXICON } from '../lexicon.js';
-import { LineChart, sunburst } from '../charts.js';
+import { LineChart, allocationRing } from '../charts.js';
 import { typeGroups, allPoints, depositMarkers } from './depot.js';
 import { quoteRow, positionRow, levRow, labelInfo, emptyState, marketPill, infoBtn } from '../ui.js';
 import { sleepyCoin } from './sparen.js';
@@ -102,7 +102,7 @@ export function render(root) {
   );
 
   // Aufteilung als Ring (sobald etwas gekauft ist)
-  const ring = sunburst({ label: 'Aufteilung deines Vermögens', centerTitle: 'Gesamtvermögen', size: 188, inner: 22, outer: 14, legendChildren: false });
+  const ring = allocationRing({ label: 'Aufteilung deines Vermögens', centerTitle: 'Gesamtvermögen', size: 176, thickness: 24 });
   const ringCard = positions.length || levs.length
     ? el('section', {},
       el('div', { class: 'section-head' }, labelInfo('Aufteilung', 'aufteilung', 'h2'), el('a', { class: 'link', href: '#/depot' }, 'Details', icon('chevron', { size: 16 }))),

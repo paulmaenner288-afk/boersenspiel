@@ -4,19 +4,19 @@
 import { el, icon, fmtMoney, fmtPrice, fmtPct, fmtQty, fmtStamp, fmtDate, fmtDateTime, fmtClock, toneOf, setKids, addKids } from '../util.js';
 import { game, prefs, setPrefs, setBenchStart } from '../store.js';
 import { valuation, positionStats, openOrders, reservedCash, taxIfSoldNow } from '../trade.js';
-import { LineChart, sunburst, tint, TINT_COUNT } from '../charts.js';
+import { LineChart, allocationRing, tint, TINT_COUNT } from '../charts.js';
 import * as api from '../api.js';
 import * as market from '../market.js';
-import { avatar, labelInfo, emptyState, qNode, infoBtn, segmented, levRow, levBadge } from '../ui.js';
+import { avatar, labelInfo, emptyState, qNode, segmented, levRow } from '../ui.js';
 import { orderItem } from './stock.js';
 import { displaySym, isCrypto, unitOf, BENCHMARKS } from '../symbols.js';
 import * as stats from '../stats.js';
 import { levState } from '../lev.js';
 import { taxOverview, taxYear, taxRates } from '../tax.js';
-import { tradeTitle, isUpTrade } from '../marks.js';
+import { tradeTitle } from '../marks.js';
 
 const MIN_SPAN = 15 * 60e3; // Charts erst ab 15 Minuten Verlauf – vorher sagen sie nichts aus
-const MAX_KIDS = 8; // Positionen pro Kategorie im äußeren Ring (der Rest als „Weitere“)
+const MAX_KIDS = 8; // Positionen pro Art im Ring (der Rest als „Weitere“)
 
 // „3,5 Stk.“ bzw. „0,0015 BTC“
 const qtyText = (sym, q) => `${fmtQty(q)} ${isCrypto(sym) ? unitOf(sym) : 'Stk.'}`;
@@ -30,8 +30,8 @@ export const CATS = [
   { id: 'cash', name: 'Bargeld', color: 'var(--cat-cash)' },
 ];
 
-// Ring in zwei Ebenen: innen Kategorien, außen Positionen. Die Farbabstufung folgt dem Wert
-// (fester Platz pro Wert), nicht dem Rang – sie bleibt gleich, wenn sich die Reihenfolge ändert.
+// Aufteilung für den Ring: jede Art ist ein Abschnitt, unterteilt in ihre Positionen. Die Farbabstufung
+// folgt dem Wert (fester Platz pro Wert), nicht dem Rang – sie bleibt gleich, wenn sich die Reihenfolge ändert.
 export function typeGroups(g, v) {
   const kids = { stock: [], etf: [], crypto: [], lev: [], cash: [] };
   for (const [sym, p] of Object.entries(g.positions)) {
@@ -51,6 +51,8 @@ export function typeGroups(g, v) {
   g.colorSlots ||= {};
   return CATS.map((c) => {
     let list = kids[c.id].filter((x) => x.value > 0).sort((a, b) => b.value - a.value);
+    const n = list.length;
+    const sub = c.id === 'cash' ? (reserved > 0 ? `${fmtMoney(reserved)} reserviert` : '') : c.id === 'lev' ? (n === 1 ? '1 Position' : `${n} Positionen`) : n === 1 ? '1 Wert' : `${n} Werte`;
     if (list.length > MAX_KIDS) {
       const rest = list.slice(MAX_KIDS - 1);
       list = [...list.slice(0, MAX_KIDS - 1), { id: `${c.id}:rest`, key: `${c.id}-rest`, name: 'Weitere', sub: `${rest.length} Positionen`, value: rest.reduce((s, x) => s + x.value, 0) }];
@@ -67,7 +69,7 @@ export function typeGroups(g, v) {
       taken.add(slot);
       x.color = tint(c.color, slot);
     }
-    return { ...c, children: list };
+    return { ...c, sub, children: list };
   });
 }
 
@@ -117,7 +119,7 @@ export function render(root) {
         statBig(labelInfo('Gewinn/Verlust', 'gv'), el('span', { class: `tone-${toneOf(v.pnl, 0.005)}`, text: `${fmtMoney(v.pnl, { sign: true })} (${fmtPct(v.pnlPct)})` })),
       ),
       el('div', { class: 'stats stats-4 sub-stats' },
-        stat(labelInfo('Seit Spielstart', 'aufladung'), el('span', { class: `tone-${toneOf(v.totalPnl, 0.005)}`, text: `${fmtMoney(v.totalPnl, { sign: true })} (${fmtPct(v.totalPnlPct)})` })),
+        stat(labelInfo('Seit Spielstart', v.deposits ? 'aufladung' : 'gv'), el('span', { class: `tone-${toneOf(v.totalPnl, 0.005)}`, text: `${fmtMoney(v.totalPnl, { sign: true })} (${fmtPct(v.totalPnlPct)})` })),
         v.lev.count ? stat(labelInfo('Hebel & Short', 'hebel'), el('span', {}, fmtMoney(Math.max(0, v.lev.equity)), ' ', el('span', { class: `small tone-${toneOf(v.lev.pnl, 0.005)}`, text: fmtMoney(v.lev.pnl, { sign: true }) }))) : null,
         v.deposits ? stat(labelInfo('Aufladungen', 'aufladung'), `+${fmtMoney(v.deposits)}`) : null,
         stat(labelInfo('Realisiert', 'realisiert'), el('span', { class: `tone-${toneOf(rs.realized, 0.005)}`, text: fmtMoney(rs.realized, { sign: true }) })),
@@ -136,14 +138,13 @@ export function render(root) {
   const histHost = el('div', { class: 'chart-host' });
   const histMsg = el('p', { class: 'muted small' });
   const histCard = el('section', { class: 'card chart-card' },
-    el('h2', { class: 'card-title', text: 'Verlauf deines Vermögens' }),
+    el('h2', { class: 'card-title' }, labelInfo('Verlauf deines Vermögens', 'verlauf')),
     el('div', { class: 'chart-head' },
       segmented(stats.PERIODS.map((p) => ({ value: p.key, label: p.label })), period, (k) => {
         period = k;
         setPrefs({ depotPeriod: k }, { silent: true });
         renderHist(valuation(g));
       }, { label: 'Zeitraum' }),
-      infoBtn('verlauf'),
     ),
     histSum, histHost, histMsg,
   );
@@ -242,11 +243,10 @@ export function render(root) {
     );
   }
 
-  // ---------- Aufteilung: Ring in zwei Ebenen ----------
-  const typeRing = sunburst({ label: 'Aufteilung deines Vermögens', centerTitle: 'Gesamtvermögen' });
+  // ---------- Aufteilung (Ring) ----------
+  const typeRing = allocationRing({ label: 'Aufteilung deines Vermögens', centerTitle: 'Gesamtvermögen' });
   const typeCard = el('section', { class: 'card ring-card' },
     el('h2', { class: 'card-title' }, labelInfo('Aufteilung', 'aufteilung')),
-    el('p', { class: 'muted small ring-hint', text: 'Innen die Arten, außen deine einzelnen Positionen. Tippe oder zeige auf einen Abschnitt.' }),
     typeRing.node);
   function renderTypeAlloc(v) {
     typeRing.update(typeGroups(g, v));

@@ -125,7 +125,10 @@ p { margin: 0; }
 .tone-down { color: var(--down-text); }
 .tone-flat { color: var(--text-2); }
 [hidden] { display: none !important; }
-:focus-visible { outline: 3px solid var(--accent-fill); outline-offset: 2px; border-radius: 6px; }
+/* Fokusrahmen nur beim Navigieren mit der Tab-Taste (Klasse kbd-nav, siehe app.js) –
+   nicht nach Enter, Mausklick oder Antippen */
+:focus, :focus-visible { outline: none; }
+.kbd-nav :focus-visible { outline: 3px solid var(--accent-fill); outline-offset: 2px; }
 
 .skip { position: absolute; left: -9999px; top: 8px; z-index: 100; background: var(--surface); padding: 8px 12px; border-radius: 8px; }
 .skip:focus { left: 8px; }
@@ -324,13 +327,18 @@ main {
   font-weight: 600; font-size: 14px; color: var(--text-2); cursor: pointer; white-space: nowrap; flex: 1;
 }
 .seg-ctl button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
+/* Zeiträume über den Charts: auf dem Handy kompakter, damit „Gesamt“/„Seit Start“ ganz zu sehen sind */
+@media (max-width: 480px) { .chart-head .seg-ctl button { padding: 0 7px; font-size: 13px; } }
+/* lange Beschriftungen (z. B. Long/Short) dürfen umbrechen, statt abgeschnitten zu werden */
+.seg-ctl.seg-wrap { display: flex; }
+.seg-ctl.seg-wrap button { white-space: normal; line-height: 1.25; padding: 6px 10px; flex: 1 1 0; min-width: 0; }
 .switch { position: relative; display: inline-block; width: 51px; height: 31px; flex: none; }
 .switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; z-index: 1; }
 .switch-ui { position: absolute; inset: 0; border-radius: 999px; background: var(--surface-3); transition: background 0.2s; }
 .switch-ui::after { content: ""; position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 50%; background: #fff; box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2); transition: transform 0.2s; }
 .switch input:checked + .switch-ui { background: var(--up); }
 .switch input:checked + .switch-ui::after { transform: translateX(20px); }
-.switch input:focus-visible + .switch-ui { outline: 3px solid var(--accent-fill); outline-offset: 2px; }
+.kbd-nav .switch input:focus-visible + .switch-ui { outline: 3px solid var(--accent-fill); outline-offset: 2px; }
 
 /* Info-Symbol */
 .with-info { display: inline-flex; align-items: center; gap: 6px; }
@@ -460,7 +468,18 @@ main {
 .small-title { font-size: 14px; margin: 16px 0 6px; color: var(--text-2); }
 .plain-list { list-style: none; padding: 0; margin: 0; }
 .tx-list > * + * { border-top: 1px solid var(--border); }
-.tx { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 10px 0; }
+.tx-list { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 12px; }
+/* alle Zeilen teilen sich die Spalten (subgrid): Kennzeichen, Text und Betrag stehen bündig untereinander */
+.tx { grid-column: 1 / -1; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-columns: subgrid; gap: 12px; align-items: center; padding: 10px 0; }
+.tx > .badge { justify-self: start; }
+/* Handy: Kennzeichen über dem Text, damit der Text die ganze Breite hat */
+@media (max-width: 480px) {
+  .tx-list { grid-template-columns: minmax(0, 1fr) auto; }
+  .tx { grid-template-columns: minmax(0, 1fr) auto; grid-template-columns: subgrid; row-gap: 4px; }
+  .tx > .badge { grid-area: 1 / 1; }
+  .tx > .tx-main { grid-area: 2 / 1; }
+  .tx > .tx-end { grid-area: 1 / 2 / 3 / 3; }
+}
 .tx-main { min-width: 0; }
 .tx-end { font-weight: 600; }
 .tx-list + .btn { margin-top: 12px; }
@@ -592,6 +611,10 @@ main {
 .tabbar a { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px 0; min-height: 50px; color: var(--text-3); font-size: 11px; font-weight: 600; }
 .tabbar svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .tabbar a.active { color: var(--accent-fill); }
+/* schmale iPhones (unter 390 px): Tabs und obere Leiste passen ohne seitliches Verschieben */
+.tabbar a { min-width: 0; }
+.tabbar a span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 389px) { .tabbar a { font-size: 10px; letter-spacing: -0.01em; } .brand span { display: none; } }
 @media (min-width: 760px) {
   .topnav { display: flex; }
   .tabbar { display: none; }
@@ -723,9 +746,10 @@ body.no-nav .lex-btn { display: none; }
 .ring-pct { font-size: 13px; font-weight: 650; color: var(--text-2); min-height: 1.2em; }
 .ring-legend { margin: 0; }
 .ring-legend li { grid-template-columns: 12px minmax(0, 1fr) auto; cursor: pointer; border-radius: 8px; transition: opacity 0.15s ease; }
-.ring-legend li:focus-visible { outline: 2px solid var(--accent-fill); outline-offset: 2px; }
+.kbd-nav .ring-legend li:focus-visible { outline: 2px solid var(--accent-fill); outline-offset: 2px; }
 .ring-legend .lg-name { display: grid; white-space: normal; }
-.ring-legend .lg-title, .ring-legend .lg-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ring-legend .lg-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ring-legend .lg-sub { white-space: normal; }
 .ring-legend .lg-sub { font-size: 13px; }
 .ring-legend .lg-pct { font-weight: 650; }
 .ring-layout.has-active .ring-seg:not(.is-active) { opacity: 0.28; }
@@ -834,6 +858,13 @@ html { background: var(--bg); }
 .action-bar:has(> .btn-lev) { grid-template-columns: 1fr 1fr auto; }
 .btn-lev { background: var(--surface); color: var(--text); box-shadow: inset 0 0 0 1px var(--border-strong); gap: 6px; padding-left: 14px; padding-right: 14px; }
 .btn-lev .icon { color: var(--cat-lev); }
+/* schmale Bildschirme: Kaufen, Verkaufen und Hebel passen nebeneinander (erst „Hebel“, ganz schmal nur das Symbol) */
+@media (max-width: 480px) {
+  .view-stock .action-bar { gap: 8px; }
+  .view-stock .action-bar .btn { padding: 0 14px; }
+  .btn-lev .btn-lev-long { display: none; }
+}
+@media (max-width: 370px) { .btn-lev .btn-lev-label { display: none; } }
 .btn-lev-go { background: var(--buy); color: #fff; }
 .btn-lev-go.is-short { background: var(--sell); }
 .lev-risk { display: block; line-height: 1.45; }
@@ -876,27 +907,6 @@ html { background: var(--bg); }
 .tip-mark-dot.shape-plus { clip-path: polygon(35% 0, 65% 0, 65% 35%, 100% 35%, 100% 65%, 65% 65%, 65% 100%, 35% 100%, 35% 65%, 0 65%, 0 35%, 35% 35%); border-radius: 0; }
 .tip-mark-dot.shape-dot { border-radius: 50%; }
 .tip-mark-line { color: var(--text-2); font-size: 12.5px; font-variant-numeric: tabular-nums; }
-
-/* ---------- Depot-Ring in zwei Ebenen ---------- */
-.ring-sub { font-size: 12px; color: var(--text-2); max-width: 112px; margin: 0 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 1.2em; }
-.sb-legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; min-width: 0; }
-.sb-legend li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto auto; gap: 2px 10px; align-items: center; padding: 6px 8px; border-radius: 10px; cursor: pointer; font-size: 14px; transition: opacity 0.15s ease, background 0.15s ease; }
-.sb-legend li:focus-visible { outline: 2px solid var(--accent-fill); outline-offset: 1px; }
-@media (hover: hover) { .sb-legend li:hover { background: var(--surface-2); } }
-.sb-legend li.is-active { background: var(--surface-2); }
-.sb-legend .swatch { width: 12px; height: 12px; border-radius: 4px; }
-.sb-legend .sb-group:not(:first-child) { margin-top: 6px; }
-.sb-legend .sb-child { padding-left: 26px; font-size: 13px; grid-template-columns: 10px minmax(0, 1fr) auto auto; }
-.sb-legend .sb-child .swatch { width: 10px; height: 10px; border-radius: 50%; }
-.sb-legend .sb-child .lg-title { font-weight: 500; }
-.sb-legend .lg-name { display: grid; min-width: 0; }
-.sb-legend .lg-title, .sb-legend .lg-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sb-legend .lg-sub { font-size: 12px; }
-.sb-legend .lg-val { font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
-.sb-legend .lg-pct { color: var(--text-2); font-weight: 650; text-align: right; min-width: 3.4em; font-variant-numeric: tabular-nums; }
-.ring-layout.has-active .sb-legend li:not(.is-active) { opacity: 0.5; }
-.ring-hint { margin-top: 10px; }
-@container (max-width: 420px) { .sunburst .sb-legend { width: 100%; } }
 
 /* ---------- Steuer ---------- */
 .tax-card .notice { margin-bottom: 12px; }
@@ -963,7 +973,7 @@ html { background: var(--bg); }
 .range::-moz-range-progress { height: 6px; border-radius: 999px; background: var(--accent-fill); }
 .range::-moz-range-thumb { width: 24px; height: 24px; border-radius: 50%; background: #fff; border: 0; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.3); }
 .range:focus-visible { outline: none; }
-.range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent-fill) 35%, transparent), 0 1px 4px rgba(0, 0, 0, 0.3); }
+.kbd-nav .range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent-fill) 35%, transparent), 0 1px 4px rgba(0, 0, 0, 0.3); }
 .calc-side { display: grid; gap: 12px; }
 .calc-results { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .calc-tile { padding: 12px 14px; border-radius: 14px; background: var(--surface-2); min-width: 0; }

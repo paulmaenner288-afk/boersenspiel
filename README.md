@@ -11,9 +11,8 @@ Die App läuft im Browser und lässt sich auf dem Mac (Safari → „Zum Dock hi
 - **Kapitalertragsteuer (optional, neu in 1.3):** deutsche Abgeltungsteuer (25 % plus Soli = 26,375 %, wahlweise mit Kirchensteuer), Sparerpauschbetrag, Verlustverrechnung mit Aktien- und allgemeinem Verlusttopf, Teilfreistellung für Aktien-ETFs und Krypto nach § 23 EStG (steuerfrei nach einem Jahr Haltedauer, Freigrenze 1.000 €). Gewinne vor und nach Steuer und eine Jahresübersicht. Vereinfachung: 1 $ zählt wie 1 €.
 - **ETF & Sparplan (neu in 1.3):** Sparplan-Rechner mit Schiebereglern, Zinseszins-Diagramm und Inflationsvergleich, ETF-Grundwissen und das geplante Altersvorsorgedepot mit Quellen. Keine Anlageberatung.
 - **Lexikon:** über 370 Begriffe in 13 Kategorien – mit Suche, Kategorien, A–Z, „Einfach erklärt“ und „Siehe auch“. Auf iPad und Mac in zwei Spalten.
-- **Depot-Ring:** innen die Arten (Aktien, ETFs, Krypto, Hebel & Short, Bargeld), außen die einzelnen Positionen, mit Details beim Antippen.
+- **Depot-Ring:** jede Art (Aktien, ETFs, Krypto, Hebel & Short, Bargeld) in kräftiger Farbe, unterteilt in die einzelnen Positionen – mit Details beim Antippen.
 - **Käufe im Chart:** Jeder Kauf und Verkauf erscheint als Markierung im Kurschart, dazu eine gestrichelte Linie für den Ø-Kaufkurs.
-- **Verfasser-Bereich:** Mit einem geheimen Code kann der Verfasser Spielgeld aufladen. Im Code steht nur ein PBKDF2-Hash (600.000 Runden) – der Code selbst nirgends. Aufladungen zählen nicht als Gewinn.
 
 ## Daten
 

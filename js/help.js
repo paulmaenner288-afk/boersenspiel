@@ -255,9 +255,9 @@ export const HELP = {
     ],
   },
   aufladung: {
-    title: 'Aufladungen durch den Verfasser',
+    title: 'Aufladungen',
     body: [
-      'Der Verfasser der App kann nach Anmeldung mit einem geheimen Code Spielgeld auf das Bargeld eines Spielstands aufladen. Jede Aufladung steht im Verlauf als „Aufladung durch Verfasser“.',
+      'Eine Aufladung bringt zusätzliches Spielgeld auf das Bargeld deines Spielstands. Im Verlauf steht sie als „Aufladung durch Verfasser“.',
       'Aufladungen zählen nicht als Gewinn: „Seit Spielstart“, Performance und Rendite rechnen sie heraus. Technisch kauft jede Aufladung „Anteile“ zum aktuellen Wert deines Vermögens – so wie bei einem Fonds, in den jemand neues Geld einzahlt.',
       'Im Vermögensverlauf markiert ein Plus-Zeichen den Zeitpunkt einer Aufladung. Der Sprung im Gesamtvermögen ist dort also kein Kursgewinn.',
     ],
