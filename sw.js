@@ -1,7 +1,7 @@
 // Service Worker: speichert nur die App selbst (für den Start ohne Netz).
 // Kurse und andere API-Antworten werden NIE zwischengespeichert.
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const CACHE = `boersenspiel-${VERSION}`;
 const SHELL = [
   './',
@@ -31,6 +31,35 @@ const SHELL = [
   'js/views/search.js',
   'js/views/settings.js',
   'js/views/stock.js',
+  'js/views/levsheet.js',
+  'js/views/sparen.js',
+  'js/author.js',
+  'js/tax.js',
+  'js/lev.js',
+  'js/coins.js',
+  'js/marks.js',
+  'js/lex/anleihen-a.js',
+  'js/lex/anleihen-b.js',
+  'js/lex/chart.js',
+  'js/lex/etfs-a.js',
+  'js/lex/etfs-b.js',
+  'js/lex/grundlagen.js',
+  'js/lex/handel.js',
+  'js/lex/hebel-a.js',
+  'js/lex/hebel-b.js',
+  'js/lex/kennzahlen.js',
+  'js/lex/krypto-a.js',
+  'js/lex/krypto-b.js',
+  'js/lex/krypto-c.js',
+  'js/lex/risiko.js',
+  'js/lex/sparen-a.js',
+  'js/lex/sparen-b.js',
+  'js/lex/steuern-a.js',
+  'js/lex/steuern-b.js',
+  'js/lex/unternehmen-a.js',
+  'js/lex/unternehmen-b.js',
+  'js/lex/wirtschaft-a.js',
+  'js/lex/wirtschaft-b.js',
   'icons/icon-192.png',
   'icons/icon-512.png',
   'icons/apple-touch-icon.png',

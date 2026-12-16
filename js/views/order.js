@@ -5,7 +5,7 @@ import { game } from '../store.js';
 import * as api from '../api.js';
 import * as market from '../market.js';
 import {
-  previewOrder, submitMarket, submitConditional, availableCash, availableQty, maxBuyAmount, feeFor, TradeError, tradesNow, qtyDecimals,
+  previewOrder, submitMarket, submitConditional, availableCash, availableQty, maxBuyAmount, feeFor, TradeError, tradesNow, qtyDecimals, taxForSale,
 } from '../trade.js';
 import { isCrypto, unitOf, displaySym } from '../symbols.js';
 import { openSheet, segmented, labelInfo, infoBtn, stampParts } from '../ui.js';
@@ -149,6 +149,15 @@ export function openOrderSheet({ sym, name, type, side }) {
     }
     if (g.rules.fees.enabled) rows.push([labelInfo('Ordergebühr', 'gebuehr'), fmtMoney(pv.fee || feeFor(g.rules, pv.gross))]);
     rows.push([buy ? 'Gesamt' : 'Erlös', pv.total > 0 ? fmtMoney(pv.total) : '–', true]);
+    // Kapitalertragsteuer (falls eingeschaltet): geschätzt aus Kaufposten, Freibetrag und Verlusttöpfen
+    if (!buy && g.rules.tax?.enabled && pv.qty > 0 && refPrice > 0) {
+      const tx = taxForSale(g, sym, Math.min(pv.qty, g.positions[sym]?.qty || 0), refPrice);
+      if (tx) {
+        rows.push([labelInfo(tx.tax < 0 ? 'Steuer-Erstattung (geschätzt)' : 'Steuer (geschätzt)', 'abgeltungsteuer'), tx.tax < 0 ? `+${fmtMoney(-tx.tax)}` : `−${fmtMoney(tx.tax)}`]);
+        rows.push(['Erlös nach Steuer', fmtMoney(pv.total - tx.tax), true]);
+        if (tx.free > 0.004) rows.push(['davon steuerfrei (über 1 Jahr gehalten)', fmtMoney(tx.free)]);
+      }
+    }
     if (buy) rows.push(['Verfügbares Bargeld', fmtMoney(availableCash(g))]);
     else rows.push(['Verfügbar', `${fmtQty(availableQty(g, sym))} ${unitName}`]);
     setKids(summary, ...rows.map(([k, v, strong]) => el('div', { class: `sum-row ${strong ? 'sum-total' : ''}` }, el('span', {}, k), el('span', { class: 'num' }, v))));
@@ -224,7 +233,8 @@ export function openOrderSheet({ sym, name, type, side }) {
         ['Kurszeit', `${fmtStamp(t.priceTime)} Uhr`],
         ...(t.fee ? [['Gebühr', fmtMoney(t.fee)]] : []),
         [buy ? 'Bezahlt' : 'Erlös', fmtMoney(t.total)],
-        ...(t.pnl != null ? [['Gewinn/Verlust', fmtMoney(t.pnl, { sign: true })]] : []),
+        ...(t.pnl != null ? [['Gewinn/Verlust (vor Steuer)', fmtMoney(t.pnl, { sign: true })]] : []),
+        ...(t.tax ? [[t.tax > 0 ? 'Kapitalertragsteuer' : 'Steuer-Erstattung', t.tax > 0 ? `−${fmtMoney(t.tax)}` : `+${fmtMoney(-t.tax)}`], ['Nach Steuer', fmtMoney(t.total - t.tax)]] : []),
       ];
     } else if (res.queued) {
       title = `${buy ? 'Kauf' : 'Verkauf'} vorgemerkt`;

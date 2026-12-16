@@ -2,13 +2,16 @@
 
 import { el, icon, fmtMoney, fmtPrice, fmtPct, fmtQty, fmtClock, fmtDate, fmtDateTime, fmtCompact, toneOf, fmtStamp, setKids, addKids } from '../util.js';
 import { game, prefs, setPrefs, toggleWatch } from '../store.js';
-import { positionStats, openOrders, cancelOrder } from '../trade.js';
+import { positionStats, openOrders, cancelOrder, levStats, closeLev, cancelLevClose, taxIfSoldNow, tradesNow, TradeError } from '../trade.js';
+import { tradeMarkers, refLinesFor, tradeList } from '../marks.js';
+import { CLOSE_OUT, finPerDay } from '../lev.js';
 import { info, typeLabel, typeTopic, isCrypto, displaySym, unitOf, CRYPTO_ABOUT } from '../symbols.js';
 import { priceChart } from '../pricechart.js';
 import * as api from '../api.js';
 import * as market from '../market.js';
-import { qNode, avatar, labelInfo, infoBtn, marketPill, cryptoPill, typeBadge, segmented, toast, confirmDialog, fmtClockStart } from '../ui.js';
+import { qNode, avatar, labelInfo, infoBtn, marketPill, cryptoPill, typeBadge, segmented, toast, confirmDialog, fmtClockStart, levBadge } from '../ui.js';
 import { openOrderSheet } from './order.js';
+import { openLevSheet } from './levsheet.js';
 
 const SYM_RE = /^[A-Z0-9.\-]{1,12}$/;
 
@@ -66,6 +69,9 @@ export function render(root, { params }) {
   // Chart (Zeiträume 1T … Gesamt)
   const pc = priceChart(sym, {
     name, crypto, height: pro ? 240 : 200, defaultRange: pro ? '1T' : '1M',
+    markers: () => tradeMarkers(g, sym),
+    refLines: () => refLinesFor(g, sym),
+    below: tradeList(g, sym),
     onHover: (p, whenText) => {
       if (!p) { hoverSlot.classList.remove('is-hover'); priceBig.classList.remove('is-hover'); return; }
       priceBig.classList.add('is-hover');
@@ -94,6 +100,79 @@ export function render(root, { params }) {
         stat(labelInfo('Gewinn/Verlust', 'gv'), el('span', { class: `tone-${tone}`, text: s.pnl == null ? '–' : `${fmtMoney(s.pnl, { sign: true })}` })),
         stat('in %', el('span', { class: `tone-${tone}`, text: fmtPct(s.pnlPct) })),
       ),
+      taxNode(),
+    );
+  }
+  // Mit Kapitalertragsteuer: geschätzte Steuer, wenn du jetzt alles verkaufst
+  function taxNode() {
+    if (!g.rules.tax?.enabled || !api.getQuote(sym)) return null;
+    const tax = taxIfSoldNow(g, [sym]);
+    if (tax == null) return null;
+    return el('p', { class: 'muted small tax-hint' }, labelInfo(tax > 0.004
+      ? `Steuer bei Verkauf jetzt (geschätzt): ${fmtMoney(tax)}`
+      : tax < -0.004 ? `Bei Verkauf jetzt bekämst du ${fmtMoney(-tax)} Steuer erstattet (Verlustverrechnung).` : 'Bei Verkauf jetzt fiele keine Steuer an (Freibetrag/Verlust).', 'abgeltungsteuer'));
+  }
+
+  // Hebel- und Short-Positionen zu diesem Wert
+  const levCard = el('section', { class: 'card lev-card' });
+  function renderLev() {
+    const list = (g.lev || []).filter((p) => p.sym === sym);
+    levCard.hidden = !list.length;
+    if (!list.length) return;
+    setKids(levCard,
+      el('h2', { class: 'card-title' }, labelInfo('Hebel & Short', 'hebel')),
+      ...list.map((p) => levItem(p)));
+  }
+  function levItem(p) {
+    const st = levStats(p);
+    const has = !!st.q;
+    const tone = has ? toneOf(st.pnl - st.fin, 0.005) : 'flat';
+    const buffer = has ? Math.max(0, Math.min(1, (st.ratio - CLOSE_OUT) / (1 - CLOSE_OUT))) : 1;
+    const dist = has ? Math.abs(st.q.price - st.liq) / st.q.price : null;
+    const open = tradesNow(sym);
+    const action = p.pendingClose
+      ? el('div', { class: 'lev-actions' },
+        el('span', { class: 'muted small', text: 'Schließen vorgemerkt – wird zur Börsenöffnung zum ersten echten Kurs ausgeführt.' }),
+        el('button', { class: 'btn btn-secondary btn-small', type: 'button', onclick: () => { cancelLevClose(p.id); toast('Vormerkung gelöscht.', 'info', 2500); } }, 'Abbrechen'))
+      : el('div', { class: 'lev-actions' },
+        el('button', {
+          class: 'btn btn-secondary btn-small', type: 'button',
+          onclick: async (e) => {
+            const btn = e.currentTarget;
+            const ok = await confirmDialog({
+              title: `${p.dir === 'short' ? 'Short' : 'Long'} ${p.lev}× schließen?`,
+              text: open
+                ? `Die Position wird sofort zum aktuellen Kurs geschlossen. Ergebnis gerade: ${has ? fmtMoney(st.pnl - st.fin, { sign: true }) : '–'} (vor Gebühren).`
+                : 'Die US-Börse ist geschlossen. Das Schließen wird vorgemerkt und zur Öffnung zum ersten echten Kurs ausgeführt.',
+              confirm: open ? 'Jetzt schließen' : 'Vormerken',
+            });
+            if (!ok) return;
+            btn.disabled = true;
+            try {
+              const r = await closeLev(p.id);
+              toast(r.queued ? 'Schließen vorgemerkt.' : `Geschlossen zu ${fmtPrice(r.tx.price)} · Ergebnis ${fmtMoney(r.tx.pnl, { sign: true })}${r.tx.tax ? ` · Steuer ${fmtMoney(r.tx.tax)}` : ''}`, r.queued ? 'info' : 'success', 6000);
+            } catch (err) {
+              btn.disabled = false;
+              toast(err instanceof TradeError ? err.message : `Nicht geschlossen: ${err.message}`, 'error', 6000);
+            }
+          },
+        }, open ? 'Position schließen' : 'Schließen vormerken'));
+    return el('div', { class: `lev-pos ${p.warned ? 'is-warn' : ''}` },
+      el('div', { class: 'lev-head' }, levBadge(p), el('span', { class: 'muted small', text: `eröffnet ${fmtStamp(p.openedAt, { seconds: false })}` })),
+      el('div', { class: 'stats' },
+        stat(labelInfo('Einsatz', 'margin'), fmtMoney(p.margin)),
+        stat('Positionsgröße', has ? fmtMoney(st.notional) : fmtMoney(p.qty * p.entry)),
+        stat('Einstieg', fmtPrice(p.entry)),
+        stat(crypto ? 'Menge' : 'Stück', `${fmtQty(p.qty)}${crypto ? ` ${unitOf(sym)}` : ''}`),
+        stat(labelInfo('Gewinn/Verlust', 'gv'), el('span', { class: `tone-${tone}`, text: has ? `${fmtMoney(st.pnl - st.fin, { sign: true })} (${fmtPct(st.pct)})` : '–' })),
+        stat(labelInfo('Autom. Schließung bei', 'liquidation'), el('span', {}, fmtPrice(st.liq), dist != null ? el('span', { class: 'muted small', text: ` · noch ${fmtPct(dist, { sign: false, decimals: 1 })}` }) : null)),
+        stat(labelInfo('Finanzierung bisher', 'finanzierung'), `${fmtMoney(st.fin)}`),
+        stat('pro Tag', fmtMoney(finPerDay(p))),
+      ),
+      el('div', { class: 'lev-meter', role: 'meter', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(buffer * 100)), 'aria-label': 'Puffer bis zur automatischen Schließung' },
+        el('div', { class: `lev-meter-fill ${buffer < 0.5 ? 'low' : ''}`, style: { width: `${(buffer * 100).toFixed(1)}%` } })),
+      el('div', { class: 'muted small', text: `Puffer bis zur automatischen Schließung: ${fmtPct(buffer, { sign: false, decimals: 0 })}${p.warned ? ' – Achtung, mehr als ein Viertel deines Einsatzes ist schon verloren.' : ''}` }),
+      action,
     );
   }
 
@@ -172,7 +251,8 @@ export function render(root, { params }) {
   // Kaufen / Verkaufen
   const buyBtn = el('button', { class: 'btn btn-buy', type: 'button', onclick: () => openOrderSheet({ sym, name, type, side: 'buy' }) }, 'Kaufen');
   const sellBtn = el('button', { class: 'btn btn-sell', type: 'button', onclick: () => openOrderSheet({ sym, name, type, side: 'sell' }) }, 'Verkaufen');
-  const actions = el('div', { class: 'action-bar' }, buyBtn, sellBtn);
+  const levBtn = el('button', { class: 'btn btn-lev', type: 'button', onclick: () => openLevSheet({ sym, name, type }), title: 'Long oder Short mit Hebel' }, icon('bolt', { size: 18 }), 'Hebel/Short');
+  const actions = el('div', { class: 'action-bar' }, buyBtn, sellBtn, levBtn);
   function renderActions() {
     sellBtn.disabled = !g.positions[sym];
     sellBtn.title = g.positions[sym] ? '' : 'Du besitzt diesen Wert noch nicht.';
@@ -182,11 +262,12 @@ export function render(root, { params }) {
     back,
     el('div', { class: 'stock-grid' },
       el('div', { class: 'col-main' }, head, actions, chartCard),
-      el('div', { class: 'col-side' }, posCard, ordersCard, dayCard, aboutCard),
+      el('div', { class: 'col-side' }, posCard, levCard, ordersCard, dayCard, aboutCard),
     ),
   );
 
   renderPos();
+  renderLev();
   renderDay();
   renderOrders();
   renderActions();
@@ -201,6 +282,7 @@ export function render(root, { params }) {
     errBox.hidden = !(err && (!q || err.code === 'nodata'));
     if (!errBox.hidden) errBox.textContent = err.message;
     buyBtn.disabled = !!(err && err.code === 'nodata' && !q);
+    levBtn.disabled = buyBtn.disabled;
   }
 
   // sofort frischen Kurs holen
@@ -211,6 +293,7 @@ export function render(root, { params }) {
     onQuotes: (syms) => {
       if (!syms.includes(sym)) return;
       renderPos();
+      renderLev();
       renderDay();
       refreshErr();
       pc.redraw();

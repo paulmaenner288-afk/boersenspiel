@@ -6,6 +6,9 @@ import { LEX_BY_ID, HELP_TO_LEX, HELP_RELATED, entryBody, catTitle } from './lex
 import * as api from './api.js';
 import * as market from './market.js';
 import { typeLabel, isCrypto, cryptoCode, displaySym } from './symbols.js';
+import { coinSvg, etfIssuer, hueOf } from './coins.js';
+import { game } from './store.js';
+import { levState } from './lev.js';
 
 // ---------------- Sheets / Dialoge ----------------
 let openCount = 0;
@@ -122,9 +125,9 @@ export function showHelp(topic) {
 }
 
 export function infoBtn(topic) {
-  const h = HELP[topic];
+  const title = HELP[topic]?.title || LEX_BY_ID[HELP_TO_LEX[topic] || topic]?.title || topic;
   return el('button', {
-    class: 'info-btn', type: 'button', 'aria-label': `Erklärung: ${h?.title || topic}`,
+    class: 'info-btn', type: 'button', 'aria-label': `Erklärung: ${title}`,
     onclick: (e) => { e.preventDefault(); e.stopPropagation(); showHelp(topic); },
   }, 'i');
 }
@@ -269,6 +272,30 @@ function renderQNode(n) {
       n.textContent = fmtMoney(pnl, { sign: true });
       break;
     }
+    case 'levval': {
+      const p = game?.lev?.find((x) => x.id === n.dataset.lev);
+      if (!p || !q) { n.textContent = p ? fmtMoney(p.margin) : '–'; break; }
+      n.textContent = fmtMoney(Math.max(0, levState(p, q.price).equity));
+      break;
+    }
+    case 'levpnl': {
+      const p = game?.lev?.find((x) => x.id === n.dataset.lev);
+      if (!p || !q) { n.textContent = '–'; n.className = 'chg chg-flat'; break; }
+      const st = levState(p, q.price);
+      const tone = toneOf(st.pnl - st.fin, 0.005);
+      n.className = `chg chg-${tone}`;
+      n.textContent = `${tone === 'up' ? '▲' : tone === 'down' ? '▼' : ''} ${fmtPct(st.pct)}`.trim();
+      n.setAttribute('aria-label', `Gewinn/Verlust bezogen auf den Einsatz ${fmtPct(st.pct)}`);
+      break;
+    }
+    case 'levpnlabs': {
+      const p = game?.lev?.find((x) => x.id === n.dataset.lev);
+      if (!p || !q) { n.textContent = '–'; break; }
+      const st = levState(p, q.price);
+      n.className = `num tone-${toneOf(st.pnl - st.fin, 0.005)}`;
+      n.textContent = fmtMoney(st.pnl - st.fin, { sign: true });
+      break;
+    }
     default:
       break;
   }
@@ -288,19 +315,69 @@ export function stampParts(q, err) {
 }
 
 // ---------------- Logos / Avatare ----------------
+// Krypto: Münze (Bitcoin golden mit ₿ …), ETF: Abzeichen in der Farbe des Anbieters,
+// Aktie: Firmenlogo von Finnhub – bis es geladen ist (oder falls es keins gibt) ein farbiges Kürzel.
 export function avatar(sym, type) {
-  const prof = api.getProfile(sym);
   const crypto = type === 'crypto' || isCrypto(sym);
-  const box = el('div', { class: `avatar ${crypto ? 'avatar-crypto' : type === 'etf' ? 'avatar-etf' : ''}`, 'aria-hidden': 'true' });
-  const letters = el('span', { text: (crypto ? cryptoCode(sym) : sym).replace(/[^A-Z0-9]/g, '').slice(0, 4) });
+  if (crypto) {
+    const box = el('div', { class: 'avatar avatar-coin', 'aria-hidden': 'true' });
+    box.append(coinSvg(sym));
+    return box;
+  }
+  const short = sym.replace(/[^A-Z0-9]/g, '').slice(0, 4);
+  if (type === 'etf') {
+    const iss = etfIssuer(sym);
+    const box = el('div', { class: `avatar avatar-etf ${iss ? `etf-${iss.id}` : ''}`, 'aria-hidden': 'true', title: iss ? `ETF von ${iss.name}` : 'ETF' },
+      el('span', { class: 'etf-sym', text: short }), el('span', { class: 'etf-tag', text: 'ETF' }));
+    if (iss) box.style.setProperty('--etf', iss.color);
+    else box.style.setProperty('--h', String(hueOf(sym)));
+    return box;
+  }
+  const box = el('div', { class: 'avatar avatar-stock', 'aria-hidden': 'true', dataset: { logo: sym } });
+  box.style.setProperty('--h', String(hueOf(sym)));
+  fillLogo(box, sym);
+  return box;
+}
+function fillLogo(box, sym) {
+  const prof = api.getProfile(sym);
+  const letters = el('span', { class: 'avatar-letters', text: sym.replace(/[^A-Z0-9]/g, '').slice(0, 4) });
+  box.classList.toggle('long-sym', sym.length > 3);
   if (prof?.logo) {
     const img = el('img', { src: prof.logo, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' });
-    img.addEventListener('error', () => img.replaceWith(letters));
-    addKids(box, img);
+    img.addEventListener('load', () => box.classList.add('has-logo'));
+    img.addEventListener('error', () => { box.classList.remove('has-logo'); img.replaceWith(letters); });
+    setKids(box, img);
   } else {
-    addKids(box, letters);
+    setKids(box, letters);
   }
-  return box;
+}
+// Aktien auf dem Bildschirm, deren Logo noch fehlt (für das Nachladen in app.js)
+export function wantedLogos() {
+  const out = new Set();
+  for (const n of document.querySelectorAll('.avatar[data-logo]')) if (!api.getProfile(n.dataset.logo)) out.add(n.dataset.logo);
+  return [...out];
+}
+export function refreshLogos(sym) {
+  for (const n of document.querySelectorAll(`.avatar[data-logo="${CSS.escape(sym)}"]`)) fillLogo(n, sym);
+}
+
+export function levBadge(p) {
+  return el('span', { class: `badge badge-${p.dir}`, text: `${p.dir === 'short' ? 'Short' : 'Long'} ${p.lev}×` });
+}
+
+// Zeile für eine Hebel-/Short-Position (Kapital der Position + Ergebnis bezogen auf den Einsatz)
+export function levRow(p) {
+  return el('a', { class: 'row lev-row', href: `#/aktie/${encodeURIComponent(p.sym)}`, dataset: { watch: p.sym } },
+    avatar(p.sym, p.type),
+    el('div', { class: 'row-main' },
+      el('div', { class: 'row-title', text: p.name }),
+      el('div', { class: 'row-sub' }, levBadge(p), el('span', { class: 'sym', text: displaySym(p.sym) }), el('span', { text: ` · Einsatz ${fmtMoney(p.margin)}` }),
+        p.pendingClose ? el('span', { class: 'badge', text: 'Schließen vorgemerkt' }) : null)),
+    el('div', { class: 'row-end' },
+      qNode('div', p.sym, 'levval', { class: 'price num', dataset: { lev: p.id } }),
+      qNode('div', p.sym, 'levpnl', { dataset: { lev: p.id } }),
+      qNode('div', p.sym, 'stamp', { class: 'stamp' })),
+  );
 }
 
 export function typeBadge(type) {

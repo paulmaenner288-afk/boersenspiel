@@ -1,7 +1,10 @@
 // Einstellungen: Pro-Modus, Schlüssel, Spielregeln, Export/Import, Zurücksetzen, Info.
 
 import { el, icon, fmtMoney, parseNum, fmtDate, fmtDateTime, setKids, addKids } from '../util.js';
-import { game, prefs, setPrefs, setRules, exportData, parseImport, replaceGame, resetGame } from '../store.js';
+import { game, prefs, setPrefs, setRules, exportData, parseImport, replaceGame, resetGame, depositsTotal } from '../store.js';
+import { deposit, retaxCurrentYear, TradeError } from '../trade.js';
+import { checkCode, lockInfo, noteFail, noteSuccess, unlockAuthor, lockAuthor, authorActive, touchAuthor, MAX_DEPOSIT } from '../author.js';
+import { CHURCH_RATES } from '../tax.js';
 import * as api from '../api.js';
 import * as market from '../market.js';
 import { openSheet, confirmDialog, toast, toggle, segmented, labelInfo, infoBtn, showHelp } from '../ui.js';
@@ -157,6 +160,29 @@ export function render(root, { version }) {
   feeFixed.addEventListener('change', saveFees);
   feePct.addEventListener('change', saveFees);
 
+  // Steuer-Einstellungen: Änderungen berechnen die Steuer des laufenden Jahres sofort neu
+  const cryptoRate = el('input', { class: 'input input-small num', inputmode: 'decimal', value: String(rules.tax?.cryptoRate ?? 30).replace('.', ','), 'aria-label': 'Persönlicher Steuersatz für Krypto in Prozent' });
+  function changeTax(patch) {
+    setRules({ tax: patch }, { silent: true });
+    const d = retaxCurrentYear();
+    if (Math.abs(d) >= 0.01) toast(d > 0 ? `Steuer neu berechnet: ${fmtMoney(d)} nachgezahlt.` : `Steuer neu berechnet: ${fmtMoney(-d)} erstattet.`, 'info', 5000);
+  }
+  cryptoRate.addEventListener('change', () => {
+    const v = parseNum(cryptoRate.value);
+    changeTax({ cryptoRate: v >= 0 && v <= 45 ? v : 30 });
+    cryptoRate.value = String(game.rules.tax.cryptoRate).replace('.', ',');
+  });
+  const taxDetail = el('div', { class: 'tax-detail', hidden: !rules.tax?.enabled },
+    el('div', { class: 'setting setting-col' },
+      el('div', {}, el('div', { class: 'setting-title' }, labelInfo('Kirchensteuer', 'kirchensteuer')), el('div', { class: 'muted small', text: '8 % in Bayern und Baden-Württemberg, sonst 9 % – senkt die Abgeltungsteuer leicht.' })),
+      segmented(CHURCH_RATES.map((c) => ({ value: String(c), label: c ? `${c} %` : 'keine' })), String(rules.tax?.church || 0), (v) => changeTax({ church: +v }), { label: 'Kirchensteuer' })),
+    el('div', { class: 'setting setting-col' },
+      el('div', {}, el('div', { class: 'setting-title' }, labelInfo('Sparerpauschbetrag', 'sparerpauschbetrag')), el('div', { class: 'muted small', text: 'So viel Gewinn bleibt pro Jahr steuerfrei (Freistellungsauftrag).' })),
+      segmented([{ value: '1000', label: '1.000 € (allein)' }, { value: '2000', label: '2.000 € (verheiratet)' }], String(rules.tax?.allowance || 1000), (v) => changeTax({ allowance: +v }), { label: 'Sparerpauschbetrag' })),
+    el('label', { class: 'inline-field' }, el('span', {}, labelInfo('Persönlicher Steuersatz für Krypto (unter 1 Jahr gehalten)', 'krypto-steuer')), el('span', { class: 'input-unit' }, cryptoRate, el('span', { text: '%' }))),
+    el('p', { class: 'muted small', text: 'Vereinfacht: Dollar zählen 1:1 wie Euro. Krypto ist nach mehr als einem Jahr Haltedauer steuerfrei, darunter gilt dein persönlicher Satz, sobald der Jahresgewinn 1.000 € erreicht.' }),
+  );
+
   const rulesCard = el('section', { class: 'card' },
     el('h2', { class: 'card-title', text: 'Spielregeln' }),
     el('div', { class: 'setting' },
@@ -173,6 +199,12 @@ export function render(root, { version }) {
       el('div', {}, el('div', { class: 'setting-title' }, labelInfo('Bruchstücke erlauben', 'bruch')), el('div', { class: 'muted small', text: 'Auch Teile einer Aktie kaufen, z. B. 0,25 Stück. Krypto geht immer in Bruchteilen (z. B. 0,0015 BTC).' })),
       toggle({ checked: rules.fractional !== false, label: 'Bruchstücke erlauben', onChange: (v) => setRules({ fractional: v }) }),
     ),
+    el('div', { class: 'setting' },
+      el('div', {}, el('div', { class: 'setting-title' }, labelInfo('Kapitalertragsteuer', 'abgeltungsteuer')),
+        el('div', { class: 'muted small', text: 'Deutsche Abgeltungsteuer: 25 % plus Solidaritätszuschlag (zusammen 26,375 %) auf realisierte Gewinne – mit Sparerpauschbetrag und Verlustverrechnung. Gilt ab dem Einschalten.' })),
+      toggle({ checked: !!rules.tax?.enabled, label: 'Kapitalertragsteuer', onChange: (v) => { setRules({ tax: { enabled: v } }, { silent: true }); taxDetail.hidden = !v; toast(v ? 'Kapitalertragsteuer ist an – sie wird ab jetzt bei jedem Verkauf abgezogen.' : 'Kapitalertragsteuer ist aus. Bereits gezahlte Steuer bleibt gebucht.', 'info', 4000); } }),
+    ),
+    taxDetail,
   );
 
   // Spielstand
@@ -205,7 +237,7 @@ export function render(root, { version }) {
   const saveCard = el('section', { class: 'card' },
     el('h2', { class: 'card-title', text: 'Spielstand' }),
     el('p', { class: 'muted small', text: `Gestartet am ${fmtDate(g.createdAt)} mit ${fmtMoney(g.startCapital, { decimals: 0 })}. Der Spielstand wird automatisch auf diesem Gerät gespeichert.` }),
-    el('p', { class: 'muted small', text: 'Zum Übertragen zwischen MacBook und iPad: hier exportieren (z. B. per AirDrop), auf dem anderen Gerät importieren. Der Export enthält Depot, Orders, Verlauf, Watchlist und deine Chart-Zeichnungen – aber keine API-Schlüssel.' }),
+    el('p', { class: 'muted small', text: 'Zum Übertragen zwischen MacBook und iPad: hier exportieren (z. B. per AirDrop), auf dem anderen Gerät importieren. Der Export enthält Depot, Hebel- und Short-Positionen, Orders, Verlauf, Steuer, Watchlist und deine Chart-Zeichnungen – aber keine API-Schlüssel.' }),
     el('div', { class: 'btn-grid' },
       canShare ? el('button', { class: 'btn btn-secondary', type: 'button', onclick: () => doExport(true) }, icon('share', { size: 18 }), 'Teilen (AirDrop …)') : null,
       el('button', { class: 'btn btn-secondary', type: 'button', onclick: () => doExport(false) }, icon('download', { size: 18 }), 'Als Datei sichern'),
@@ -257,11 +289,109 @@ export function render(root, { version }) {
     el('h2', { class: 'card-title' }, icon('book', { size: 18 }), ' Lexikon und Hilfe'),
     el('a', { class: 'lex-teaser', href: '#/lexikon' },
       el('span', { class: 'lex-teaser-text' }, el('strong', { text: 'Börsen-Lexikon öffnen' }),
-        el('span', { class: 'muted small', text: `${LEXICON.length} Begriffe von „Aktie“ bis „Volatilität“ – ausführlich oder einfach erklärt` })),
+        el('span', { class: 'muted small', text: `${LEXICON.length} Begriffe von „Aktie“ bis „Zinseszins“ – ausführlich oder einfach erklärt` })),
       icon('chevron', { size: 18 })),
     el('h3', { class: 'help-sub', text: 'So funktioniert die App' }),
     el('div', { class: 'help-grid' }, Object.entries(HELP).filter(([k]) => !HELP_TO_LEX[k]).map(([k, h]) => el('button', { class: 'help-link', type: 'button', onclick: () => showHelp(k) }, h.title))),
   );
+
+  // Verfasser: Spielgeld aufladen (nur mit dem geheimen Code; danach im Arbeitsspeicher entsperrt)
+  const authorCard = el('section', { class: 'card author-card' });
+  let waitTimer = null;
+  let lockTimer = null;
+  const fmtWait = (ms) => {
+    const sec = Math.ceil(ms / 1000);
+    return sec >= 60 ? `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')} Minuten` : `${sec} Sekunden`;
+  };
+  function renderAuthor() {
+    clearInterval(waitTimer);
+    clearTimeout(lockTimer);
+    if (!authorActive()) return renderLocked();
+    lockTimer = setTimeout(renderAuthor, 10 * 60e3 + 500);
+    const amount = el('input', { class: 'input num', inputmode: 'decimal', autocomplete: 'off', placeholder: 'Betrag', 'aria-label': 'Betrag zum Aufladen in Dollar' });
+    const msg = el('div', { class: 'form-msg', role: 'status' });
+    const add = (x) => { const cur = parseNum(amount.value) || 0; amount.value = String(cur + x).replace('.', ','); touchAuthor(); };
+    const list = (g.deposits || []).slice(-5).reverse();
+    setKids(authorCard,
+      el('h2', { class: 'card-title' }, icon('key', { size: 18 }), ' Verfasser', el('span', { class: 'badge badge-buy author-on', text: 'entsperrt' })),
+      el('p', { class: 'muted small', text: 'Lade Spielgeld auf das Bargeld dieses Spielstands auf. Jede Aufladung erscheint im Verlauf als „Aufladung durch Verfasser“ und zählt nicht als Gewinn – Performance und Rendite rechnen sie heraus.' }),
+      el('form', {
+        class: 'author-form',
+        onsubmit: async (e) => {
+          e.preventDefault();
+          const v = Math.round((parseNum(amount.value) || 0) * 100) / 100;
+          if (!(v > 0)) { msg.className = 'form-msg err'; msg.textContent = 'Bitte gib einen Betrag ein.'; return; }
+          if (v > MAX_DEPOSIT) { msg.className = 'form-msg err'; msg.textContent = `Höchstens ${fmtMoney(MAX_DEPOSIT, { decimals: 0 })} pro Aufladung.`; return; }
+          const ok = await confirmDialog({ title: `${fmtMoney(v)} aufladen?`, text: ['Der Betrag kommt sofort auf das Bargeld dieses Spielstands.', 'Im Verlauf steht „Aufladung durch Verfasser“. Gewinn, Performance und Rendite bleiben unverändert.'], confirm: 'Aufladen' });
+          if (!ok) return;
+          try {
+            deposit(v);
+            touchAuthor();
+            toast(`${fmtMoney(v)} aufgeladen.`, 'success');
+            renderAuthor();
+          } catch (err) {
+            msg.className = 'form-msg err';
+            msg.textContent = err instanceof TradeError ? err.message : `Nicht aufgeladen: ${err.message}`;
+          }
+        },
+      },
+      el('div', { class: 'chips chips-small' }, [1000, 10000, 100000].map((x) => el('button', { class: 'chip', type: 'button', onclick: () => add(x) }, `+${fmtMoney(x, { decimals: 0 })}`))),
+      el('div', { class: 'author-row' }, el('span', { class: 'input-unit author-amount' }, amount, el('span', { text: '$' })), el('button', { class: 'btn btn-primary', type: 'submit' }, 'Aufladen')),
+      msg),
+      list.length
+        ? el('div', { class: 'author-list' }, el('div', { class: 'small strong', text: `Bisher aufgeladen: ${fmtMoney(depositsTotal(g))}` }),
+          el('ul', { class: 'plain-list' }, list.map((d) => el('li', { class: 'muted small', text: `${fmtDateTime(d.t)} Uhr · +${fmtMoney(d.amount)}` }))))
+        : el('p', { class: 'muted small', text: 'Noch keine Aufladungen in diesem Spielstand.' }),
+      el('div', { class: 'btn-row-inline author-end' },
+        el('button', { class: 'btn btn-secondary btn-small', type: 'button', onclick: () => { lockAuthor(); renderAuthor(); toast('Verfasser-Bereich gesperrt.', 'info', 2500); } }, icon('lock', { size: 16 }), 'Sperren')),
+    );
+  }
+  function renderLocked() {
+    const input = el('input', { class: 'input', type: 'password', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'Verfasser-Code', 'aria-label': 'Verfasser-Code' });
+    const msg = el('div', { class: 'form-msg', role: 'status' });
+    const btn = el('button', { class: 'btn btn-secondary', type: 'submit' }, 'Entsperren');
+    const showWait = () => {
+      const li = lockInfo();
+      if (li.wait <= 0) { clearInterval(waitTimer); btn.disabled = false; if (msg.dataset.wait) { msg.textContent = 'Du kannst es jetzt noch einmal versuchen.'; delete msg.dataset.wait; } return; }
+      btn.disabled = true;
+      msg.className = 'form-msg err';
+      msg.dataset.wait = '1';
+      msg.textContent = `Zu viele falsche Versuche. Bitte warte noch ${fmtWait(li.wait)}.`;
+    };
+    setKids(authorCard,
+      el('h2', { class: 'card-title' }, icon('lock', { size: 18 }), ' Verfasser'),
+      el('p', { class: 'muted small', text: 'Nur für den Verfasser der App: Mit dem geheimen Code lässt sich Spielgeld aufladen – auch auf dem Gerät eines Freundes. Der Code ist nirgends im Klartext gespeichert.' }),
+      el('form', {
+        class: 'author-row',
+        onsubmit: async (e) => {
+          e.preventDefault();
+          if (lockInfo().wait > 0) return showWait();
+          const code = input.value;
+          if (!code.trim()) return;
+          btn.disabled = true;
+          msg.className = 'form-msg';
+          msg.textContent = 'Prüfe …';
+          let ok = false;
+          try { ok = await checkCode(code); } catch { ok = false; }
+          input.value = '';
+          if (ok) {
+            noteSuccess();
+            unlockAuthor();
+            renderAuthor();
+            toast('Verfasser-Bereich entsperrt.', 'success', 2500);
+            return;
+          }
+          const r = noteFail();
+          btn.disabled = false;
+          msg.className = 'form-msg err';
+          if (r.wait) { msg.textContent = ''; showWait(); waitTimer = setInterval(showWait, 1000); } else msg.textContent = `Falscher Code. Noch ${3 - r.fails} ${3 - r.fails === 1 ? 'Versuch' : 'Versuche'}, dann gibt es eine Wartezeit.`;
+        },
+      }, input, btn),
+      msg,
+    );
+    if (lockInfo().wait > 0) { showWait(); waitTimer = setInterval(showWait, 1000); }
+  }
+  renderAuthor();
 
   // Info / Status
   const statusBox = el('div', { class: 'muted small' });
@@ -290,10 +420,10 @@ export function render(root, { version }) {
     el('h1', { class: 'page-title', text: 'Einstellungen' }),
     el('div', { class: 'settings-grid' },
       el('div', {}, modeCard, keysCard, rulesCard),
-      el('div', {}, inviteCard, saveCard, helpCard, aboutCard),
+      el('div', {}, inviteCard, saveCard, helpCard, authorCard, aboutCard),
     ),
   );
-  return { keepOnGame: true, destroy: () => clearInterval(statusTimer) };
+  return { keepOnGame: true, destroy: () => { clearInterval(statusTimer); clearInterval(waitTimer); clearTimeout(lockTimer); } };
 }
 
 // Rechtliche Hinweise: Gesetzestext (amtliches Werk, § 5 UrhG) + was das für die App bedeutet

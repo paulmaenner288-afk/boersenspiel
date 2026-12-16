@@ -1,21 +1,51 @@
-// Lexikon: 80 Begriffe rund um Börse, ETFs und Krypto. Jeder Eintrag zuerst ausführlich
-// (Fachbegriffe, Details, Beispiel) – per Knopf „Einfach erklärt“ in einfacher Sprache.
-// Die „i“-Knöpfe der App öffnen den passenden Eintrag (HELP_TO_LEX).
+// Lexikon: über 300 Begriffe rund um Börse, ETFs, Krypto, Hebel, Steuern und Altersvorsorge.
+// Jeder Eintrag zuerst ausführlich (Fachbegriffe, Details, Beispiel) – per Knopf „Einfach erklärt“
+// in einfacher Sprache. Die „i“-Knöpfe der App öffnen den passenden Eintrag (HELP_TO_LEX).
+// Die Grundbegriffe stehen hier, die Ergänzungen je Kategorie in js/lex/*.js.
 
 import { el, setKids } from './util.js';
+import hebelA from './lex/hebel-a.js';
+import hebelB from './lex/hebel-b.js';
+import steuernA from './lex/steuern-a.js';
+import steuernB from './lex/steuern-b.js';
+import sparenA from './lex/sparen-a.js';
+import sparenB from './lex/sparen-b.js';
+import anleihenA from './lex/anleihen-a.js';
+import anleihenB from './lex/anleihen-b.js';
+import wirtschaftA from './lex/wirtschaft-a.js';
+import wirtschaftB from './lex/wirtschaft-b.js';
+import unternehmenA from './lex/unternehmen-a.js';
+import unternehmenB from './lex/unternehmen-b.js';
+import kennzahlenX from './lex/kennzahlen.js';
+import etfsA from './lex/etfs-a.js';
+import etfsB from './lex/etfs-b.js';
+import kryptoA from './lex/krypto-a.js';
+import kryptoB from './lex/krypto-b.js';
+import kryptoC from './lex/krypto-c.js';
+import handelX from './lex/handel.js';
+import grundlagenX from './lex/grundlagen.js';
+import risikoX from './lex/risiko.js';
+import chartX from './lex/chart.js';
 
+// Kategorien (Reihenfolge = Kacheln im Lexikon); desc = kurze Beschreibung auf der Kachel
 export const CATEGORIES = [
-  { id: 'grundlagen', title: 'Grundlagen' },
-  { id: 'orders', title: 'Orders' },
-  { id: 'etfs', title: 'ETFs' },
-  { id: 'krypto', title: 'Krypto' },
-  { id: 'kennzahlen', title: 'Kennzahlen' },
-  { id: 'risiko', title: 'Risiko' },
-  { id: 'chart', title: 'Chartanalyse' },
+  { id: 'grundlagen', title: 'Grundlagen', desc: 'Aktie, Börse, Kurs, Depot' },
+  { id: 'orders', title: 'Handel & Orders', desc: 'Ordertypen, Börsenzeiten, Broker' },
+  { id: 'etfs', title: 'ETFs & Fonds', desc: 'Indizes, Kosten, Fondsarten' },
+  { id: 'sparen', title: 'Sparen & Vorsorge', desc: 'Sparplan, Rente, Altersvorsorgedepot' },
+  { id: 'steuern', title: 'Steuern', desc: 'Abgeltungsteuer, Freibetrag, Verluste' },
+  { id: 'krypto', title: 'Krypto', desc: 'Bitcoin, Wallets, Coins, Regeln' },
+  { id: 'hebel', title: 'Hebel, Short & Derivate', desc: 'Margin, Liquidation, Optionen' },
+  { id: 'risiko', title: 'Risiko & Psychologie', desc: 'Streuung, Verluste, Denkfehler' },
+  { id: 'kennzahlen', title: 'Kennzahlen', desc: 'KGV, Rendite, Volatilität' },
+  { id: 'unternehmen', title: 'Unternehmen & Bilanz', desc: 'Umsatz, Gewinn, Berichte' },
+  { id: 'anleihen', title: 'Anleihen & Zinsen', desc: 'Kupon, Rating, Leitzins' },
+  { id: 'wirtschaft', title: 'Wirtschaft & Märkte', desc: 'Konjunktur, Inflation, Crashs' },
+  { id: 'chart', title: 'Chartanalyse', desc: 'Trends, Muster, Indikatoren' },
 ];
 
 // id, cat, title, keys (Suchbegriffe), text (ausführlich), ex (Beispiel), easy (einfach), see (verwandte Einträge)
-export const LEXICON = [
+const BASE = [
   // ---------------- Grundlagen ----------------
   {
     id: 'aktie', cat: 'grundlagen', title: 'Aktie', keys: 'anteil unternehmen share stock aktionär',
@@ -280,14 +310,14 @@ export const LEXICON = [
     see: ['gewinn-verlust', 'sparplan'],
   },
   {
-    id: 'leerverkauf', cat: 'orders', title: 'Leerverkauf (Short)', keys: 'short shorten wetten auf fallende kurse',
+    id: 'leerverkauf', cat: 'hebel', title: 'Leerverkauf (Short)', keys: 'short shorten short selling wetten auf fallende kurse eindecken leerverkaufen',
     text: [
-      'Beim Leerverkauf verkauft man geliehene Aktien in der Hoffnung, sie später billiger zurückzukaufen. Man gewinnt also bei fallenden Kursen. Das Verlustrisiko ist theoretisch unbegrenzt, weil ein Kurs beliebig steigen kann; dazu kommen Leihgebühren.',
-      'Steigt eine stark leerverkaufte Aktie, müssen Leerverkäufer oft zurückkaufen und treiben den Kurs weiter („Short Squeeze“). Im Spiel sind Leerverkäufe nicht möglich – du kannst nur verkaufen, was du besitzt.',
+      'Beim Leerverkauf verkauft man Aktien, die man nicht besitzt – sie werden gegen Gebühr geliehen –, in der Hoffnung, sie später billiger zurückzukaufen und zurückzugeben. Man gewinnt also bei fallenden und verliert bei steigenden Kursen. Weil ein Kurs beliebig steigen kann, ist der mögliche Verlust theoretisch unbegrenzt.',
+      'Im Spiel kannst du Aktien, ETFs und Kryptowährungen über „Hebel/Short“ leerverkaufen, auch ohne Hebel (1×). Dein Einsatz wird als Sicherheitsleistung (Margin) vom Bargeld geblockt, täglich fallen Leihkosten an. Bei 25 % Verlust auf die Margin gibt es eine Warnung, bei 50 % wird die Position automatisch geschlossen. Shorts auf Aktien und ETFs gehen nur zur Handelszeit, Krypto rund um die Uhr.',
     ],
-    ex: 'Leerverkauf bei 100 $, Rückkauf bei 80 $: 20 $ Gewinn. Steigt die Aktie dagegen auf 150 $, beträgt der Verlust 50 $.',
-    easy: ['Leerverkauf ist eine Wette auf fallende Kurse. Sie ist riskant, weil man mehr verlieren kann, als man eingesetzt hat. Im Spiel gibt es das nicht.'],
-    see: ['hebel', 'totalverlust'],
+    ex: 'Short bei 100 $, Rückkauf bei 80 $: 20 $ Gewinn je Aktie. Steigt die Aktie auf 150 $, beträgt der Verlust 50 $ je Aktie – bei 250 $ wären es schon 150 $, mehr als der ursprüngliche Verkaufserlös.',
+    easy: ['Leerverkauf ist eine Wette auf fallende Kurse. Steigt der Kurs, verlierst du – im Extremfall mehr, als du eingesetzt hast. Im Spiel schützt dich eine automatische Schließung.'],
+    see: ['long-short', 'margin', 'short-squeeze'],
   },
 
   // ---------------- ETFs ----------------
@@ -678,14 +708,14 @@ export const LEXICON = [
     see: ['msci-world', 'asset-allokation'],
   },
   {
-    id: 'hebel', cat: 'risiko', title: 'Hebel (Leverage)', keys: 'hebelprodukte leverage kredit 3x tqqq hebel-etf optionsschein',
+    id: 'hebel', cat: 'hebel', title: 'Hebel (Leverage)', keys: 'hebelprodukte leverage kredit 2x 5x 10x hebeltrading margin trading hebel-etf optionsschein',
     text: [
-      'Ein Hebel verstärkt Kursbewegungen: Mit geliehenem Geld oder Hebelprodukten (Optionsscheine, Knock-outs, gehebelte ETFs) wirkt sich jede Bewegung mehrfach aus – in beide Richtungen. Bei manchen Produkten droht schnell der Totalverlust.',
-      'Gehebelte ETFs (z. B. 3-fach auf den Nasdaq-100) setzen den Hebel täglich neu. In schwankenden Seitwärtsphasen verlieren sie dadurch Wert, selbst wenn der Index am Ende unverändert ist (Volatilitätsverlust).',
+      'Ein Hebel verstärkt Kursbewegungen: Mit geliehenem Geld steuerst du eine größere Position, als dein Einsatz eigentlich erlaubt. Mit Hebel 5× bewegt sich dein Ergebnis fünfmal so stark wie der Kurs – in beide Richtungen. Schon ein Rückgang von 10 % kostet bei 5× die Hälfte des Einsatzes.',
+      'Im Spiel kannst du Long (2×, 5×, 10×) und Short (1× bis 10×) handeln. Vor dem Eröffnen siehst du Einsatz, Positionsgröße, Gebühr und Liquidationskurs. Ist die Hälfte des Einsatzes verloren, wird automatisch geschlossen; dazu kommen Finanzierungskosten. Echte Anbieter dürfen Privatanlegern in der EU bei Aktien höchstens 5× und bei Krypto 2× bieten – und die meisten Kunden verlieren damit Geld.',
     ],
-    ex: 'Index: Tag 1 +10 %, Tag 2 –9,09 % → wieder bei 100. Ein 3-fach-ETF: +30 %, dann –27,3 % → nur noch rund 94,5.',
-    easy: ['Ein Hebel macht Gewinne größer – aber Verluste genauso. Das ist wie Fahrradfahren mit Turbo: schnell, aber gefährlich.'],
-    see: ['totalverlust', 'volatilitaet', 'leerverkauf'],
+    ex: 'Long 10× mit 1.000 $ Einsatz: Die Position ist 10.000 $ groß. Steigt der Kurs um 3 %, gewinnst du 300 $ (+30 %). Fällt er um rund 5 %, wird die Position mit etwa 500 $ Verlust geschlossen.',
+    easy: ['Ein Hebel macht Gewinne größer – aber Verluste genauso. Schon kleine Kursbewegungen können einen großen Teil deines Einsatzes kosten.'],
+    see: ['margin', 'liquidation', 'leveraged-etf'],
   },
   {
     id: 'liquiditaet', cat: 'risiko', title: 'Liquidität', keys: 'handelbarkeit umsatz marktenge liquide',
@@ -831,6 +861,12 @@ export const LEXICON = [
   },
 ];
 
+export const LEXICON = [
+  ...BASE, ...hebelA, ...hebelB, ...steuernA, ...steuernB, ...sparenA, ...sparenB, ...anleihenA, ...anleihenB,
+  ...wirtschaftA, ...wirtschaftB, ...unternehmenA, ...unternehmenB, ...kennzahlenX, ...etfsA, ...etfsB,
+  ...kryptoA, ...kryptoB, ...kryptoC, ...handelX, ...grundlagenX, ...risikoX, ...chartX,
+];
+
 // „i“-Knöpfe der App → Lexikon-Eintrag
 export const HELP_TO_LEX = {
   aktie: 'aktie', etf: 'etf', order: 'order', market: 'market-order', limit: 'limit-order', stop: 'stop-loss',
@@ -846,6 +882,7 @@ export const HELP_RELATED = {
   hoechststand: ['allzeithoch', 'drawdown'], vergleich: ['benchmark', 'prozentpunkte', 'index'], watchlist: ['unterstuetzung-widerstand', 'trendlinie'],
   zeichnen: ['unterstuetzung-widerstand', 'trendlinie', 'trend'], chart: ['linienchart', 'kerzenchart', 'log-skala'],
   'krypto-zeiten': ['krypto-boerse', 'kryptowaehrung'], daten: ['kurs', 'krypto-boerse'],
+  aufladung: ['zeitgewichtete-rendite', 'gewinn-verlust', 'rendite'],
 };
 export const LEX_BY_ID = Object.fromEntries(LEXICON.map((e) => [e.id, e]));
 export const catTitle = (id) => CATEGORIES.find((c) => c.id === id)?.title || '';
@@ -863,9 +900,11 @@ function plain(s) {
     .replace(/[^a-z0-9&]+/g, ' ').trim();
 }
 const both = (s) => `${fold(s)} | ${plain(s)}`;
+const aliases = (title) => (String(title).match(/\(([^)]+)\)/g) || []).map((x) => x.slice(1, -1))
+  .concat(String(title).includes('(') ? [String(title).replace(/\s*\([^)]*\)\s*/g, ' ').trim()] : []);
 const INDEX = LEXICON.map((e) => ({
   e,
-  titles: [fold(e.title), plain(e.title)],
+  titles: [fold(e.title), plain(e.title), ...aliases(e.title).flatMap((a) => [fold(a), plain(a)])],
   keys: both(`${e.id} ${e.title} ${e.keys}`),
   body: both([...e.text, e.ex, ...e.easy].join(' ')),
 }));

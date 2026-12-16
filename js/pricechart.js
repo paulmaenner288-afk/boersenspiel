@@ -19,8 +19,9 @@ function sameBar(t0, t, h) {
 }
 
 // opts: name, crypto, height, onHover(p, whenText), toolbar (Knoten über dem Chart), below (Knoten unter dem Chart),
-// onDraw(geom) – nach jedem Zeichnen (für die Zeichenebene der Watchlist)
-export function priceChart(sym, { name = sym, crypto = false, height = 220, onHover = null, toolbar = null, below = null, onDraw = null, defaultRange = '1M' } = {}) {
+// onDraw(geom) – nach jedem Zeichnen (für die Zeichenebene der Watchlist),
+// markers() / refLines() – eigene Käufe/Verkäufe und Linien (Ø-Kaufkurs …), bei jedem Zeichnen neu abgefragt
+export function priceChart(sym, { name = sym, crypto = false, height = 220, onHover = null, toolbar = null, below = null, onDraw = null, defaultRange = '1M', markers = null, refLines = null } = {}) {
   const card = el('section', { class: 'card chart-card' });
   const head = el('div', { class: 'chart-head' });
   const summary = el('div', { class: 'chart-summary' });
@@ -92,6 +93,8 @@ export function priceChart(sym, { name = sym, crypto = false, height = 220, onHo
             : range === '1J' ? fmtDate(t, { month: 'short', year: '2-digit' })
               : fmtDate(t, { year: 'numeric' })),
       fmtTime: (t) => whenText(t).replace(/^(am|im|in der) /, ''),
+      markers: markers ? markers() : [],
+      refLines: refLines ? refLines() : [],
     });
     const r = api.RANGES[range];
     const startedLate = r.days && pts[0].t - (Date.now() - r.days * 864e5) > 14 * 864e5;

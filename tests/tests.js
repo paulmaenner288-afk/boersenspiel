@@ -1,9 +1,10 @@
-// Logik-Tests: Börsenzeiten, Orders, Gebühren, Zahlen-Eingabe, Abruf-Begrenzer.
+// Logik-Tests: Börsenzeiten, Orders, Gebühren, Zahlen-Eingabe, Abruf-Begrenzer,
+// Steuer, Hebel & Short, Aufladungen, Sparplan, Verfasser-Code, Lexikon, Depot-Ring.
 // Verändert keinen Spielstand (nur reine Funktionen mit Test-Objekten).
 
 import * as market from '../js/market.js';
 import { parseNum, fmtClock, round2, fmtMoney, fmtPrice, fmtQty, floorTo, toneOf, setKids } from '../js/util.js';
-import { previewOrder, applyFill, feeFor, orderTriggered, maxBuyAmount, availableCash, reservedCash, roundQty, tradesNow, roundLimit } from '../js/trade.js';
+import { previewOrder, applyFill, feeFor, orderTriggered, maxBuyAmount, availableCash, reservedCash, roundQty, tradesNow, roundLimit, previewLev, applyLevOpen, applyLevClose, applyDeposit } from '../js/trade.js';
 import { DEFAULT_RULES, parseImport } from '../js/store.js';
 import { localSearch, isCrypto, info, displaySym, unitOf, normType, CRYPTO, ETF_CATEGORIES } from '../js/symbols.js';
 import { RateLimiter, normalizeQuote, parseTdTime, toMonthly, fhSymbol, rangeFor, parseInvite, inviteCodeFor } from '../js/api.js';
@@ -13,6 +14,14 @@ import { BENCHMARKS } from '../js/symbols.js';
 import { chartScale, ringLengths } from '../js/charts.js';
 import { LEXICON, CATEGORIES, HELP_TO_LEX, HELP_RELATED, LEX_BY_ID, searchLexicon, fold } from '../js/lexicon.js';
 import { HELP } from '../js/help.js';
+import { taxRates, computeYear, bookTax, saleRealization, heldOverYear, partialExemption, potOf, normTax, taxOverview, CRYPTO_FREE_LIMIT } from '../js/tax.js';
+import { levState, liqPrice, closeAmounts, finCost, finPerDay, moveToCloseOut, CLOSE_OUT, WARN_AT, LEVERAGES } from '../js/lev.js';
+import { normCode, checkCode, hashCode, waitAfter, AUTHOR_SPEC, MAX_DEPOSIT } from '../js/author.js';
+import { savingsPlan, grundzulage } from '../js/views/sparen.js';
+import { sunburstLayout, arcPath, tint, TINT_COUNT } from '../js/charts.js';
+import { tradeMarkers, refLinesFor, isUpTrade, tradeTitle } from '../js/marks.js';
+import { typeGroups, CATS } from '../js/views/depot.js';
+import * as lexView from '../js/views/lexicon.js';
 
 const out = document.getElementById('out');
 let pass = 0;
@@ -324,11 +333,15 @@ t('Import: kaputte Datei wird abgelehnt', !!junk, junk);
 // ---------- Lexikon ----------
 {
   const ids = LEXICON.map((e) => e.id);
-  t(`Lexikon: 60–80 Begriffe (${LEXICON.length})`, LEXICON.length >= 60 && LEXICON.length <= 80);
+  t(`Lexikon: mindestens 300 Begriffe (${LEXICON.length})`, LEXICON.length >= 300);
   t('Lexikon: IDs eindeutig', new Set(ids).size === ids.length);
   const catIds = CATEGORIES.map((c) => c.id);
-  t('Lexikon: 7 Kategorien, jede mit mindestens 8 Begriffen', CATEGORIES.length === 7 && catIds.every((c) => LEXICON.filter((e) => e.cat === c).length >= 8),
+  t('Lexikon: 13 Kategorien mit Beschreibung, jede mit mindestens 15 Begriffen', CATEGORIES.length === 13 && CATEGORIES.every((c) => c.desc) && catIds.every((c) => LEXICON.filter((e) => e.cat === c).length >= 15),
     catIds.map((c) => `${c} ${LEXICON.filter((e) => e.cat === c).length}`).join(', '));
+  const need = ['leerverkauf', 'hebel', 'margin', 'liquidation', 'abgeltungsteuer', 'sparerpauschbetrag', 'verlusttopf', 'etf', 'sparplan', 'altersvorsorgedepot', 'grundzulage', 'zinseszins', 'krypto-steuer', 'teilfreistellung'];
+  const missingTopics = need.filter((id) => !LEX_BY_ID[id]);
+  t('Lexikon: alle neuen Themen (Short, Hebel, Margin, Liquidation, Steuer, ETF, Sparplan, Altersvorsorgedepot)', !missingTopics.length, missingTopics.join(', '));
+  t('Lexikon: Leerverkauf und Hebel beschreiben die Spielfunktion', /Im Spiel kannst du/.test(LEX_BY_ID.leerverkauf.text.join(' ')) && /Im Spiel kannst du/.test(LEX_BY_ID.hebel.text.join(' ')) && !/nicht möglich/.test(LEX_BY_ID.leerverkauf.text.join(' ')));
   const bad = LEXICON.filter((e) => !catIds.includes(e.cat) || !e.title || !e.text?.length || !e.ex || !e.easy?.length
     || e.text.some((p) => p.length < 40) || e.easy.some((p) => p.length < 20));
   t('Lexikon: jeder Eintrag hat Kategorie, ausführlichen Text, Beispiel und einfache Erklärung', !bad.length, bad.map((e) => e.id).join(', '));
@@ -351,6 +364,191 @@ t('Import: kaputte Datei wird abgelehnt', !!junk, junk);
   t('Lexikon-Suche: zwei Wörter („gleitender durchschnitt“)', top('gleitender durchschnitt') === 'gleitender-durchschnitt');
   t('Lexikon-Suche: leer → alle, Unsinn → keine', searchLexicon('  ').length === LEXICON.length && searchLexicon('xyzqq').length === 0);
   t('Lexikon: fold() vereinheitlicht Schreibweisen', fold('Größe & Ärger') === 'groesse & aerger');
+  t('Lexikon-Suche: Begriff in Klammern („Short“) → Leerverkauf', top('Short') === 'leerverkauf' && top('Leerverkauf') === 'leerverkauf', `${top('Short')} / ${top('Leerverkauf')}`);
+  t('Lexikon-Suche: „Margin“, „Sparerpauschbetrag“, „Altersvorsorgedepot“', top('Margin') === 'margin' && top('sparerpauschbetrag') === 'sparerpauschbetrag' && top('altersvorsorgedepot') === 'altersvorsorgedepot', `${top('Margin')} / ${top('sparerpauschbetrag')} / ${top('altersvorsorgedepot')}`);
+  t('Lexikon-Suche: „Liquidation“ → Liquidation zuerst', top('Liquidation') === 'liquidation', top('Liquidation'));
+  // A–Z und Begriff des Tages
+  t('Lexikon A–Z: alphabetisch sortiert, alle Einträge dabei', lexView.SORTED.length === LEXICON.length && lexView.SORTED.every((e, i, a) => !i || fold(a[i - 1].title).localeCompare(fold(e.title), 'de') <= 0));
+  t('Lexikon A–Z: Umlaute unter dem Grundbuchstaben („Überkauft …“ → U)', lexView.letterOf({ title: 'Überkauft und überverkauft' }) === 'U' && lexView.letterOf({ title: '4-Prozent-Regel' }) === '#');
+  const d1 = lexView.termOfDay(new Date(2026, 11, 15));
+  const d2 = lexView.termOfDay(new Date(2026, 11, 16));
+  t('Lexikon: Begriff des Tages fest je Tag und wechselnd', d1 === lexView.termOfDay(new Date(2026, 11, 15)) && d1 !== d2 && !!LEX_BY_ID[d1.id]);
+  // Ansicht ohne Netz aufbauen: Kacheln, Kategorie, Buchstabe, Suche
+  const root = document.createElement('div');
+  const inst = lexView.render(root, { params: [] });
+  const tiles = root.querySelectorAll('.lex-tile');
+  t('Lexikon-Ansicht: eine Kachel pro Kategorie, Übersicht ohne Liste', tiles.length === CATEGORIES.length && root.querySelector('.lex-cards').hidden);
+  tiles[4].click();
+  const nSt = LEXICON.filter((e) => e.cat === CATEGORIES[4].id).length;
+  t(`Lexikon-Ansicht: Kategorie „${CATEGORIES[4].title}“ zeigt ${nSt} Karten`, root.querySelectorAll('.lex-card').length === nSt, String(root.querySelectorAll('.lex-card').length));
+  [...root.querySelectorAll('.lex-az-btn')].find((b) => b.textContent === 'Q' && !b.disabled)?.click();
+  const qn = LEXICON.filter((e) => e.cat === CATEGORIES[4].id && lexView.letterOf(e) === 'Q').length;
+  const azDisabled = [...root.querySelectorAll('.lex-az-btn')].filter((b) => b.disabled).length;
+  t('Lexikon-Ansicht: A–Z-Leiste sperrt Buchstaben ohne Begriff', azDisabled > 0 && (qn === 0 || root.querySelectorAll('.lex-card').length === qn));
+  inst.destroy?.();
+}
+
+// ---------- Kapitalertragsteuer ----------
+{
+  const near = (a, b, eps = 0.006) => Math.abs(a - b) <= eps;
+  t('Steuer: 25 % + Soli = 26,375 %', near(taxRates(0).total, 0.26375, 1e-9), String(taxRates(0).total));
+  t('Steuer: mit 8 % Kirchensteuer 27,82 %, mit 9 % 27,99 %', near(taxRates(8).total, 0.278186, 1e-6) && near(taxRates(9).total, 0.279951, 1e-6), `${taxRates(8).total} / ${taxRates(9).total}`);
+  const y1 = computeYear({ stock: 3000, other: 0, crypto: 0 }, {}, { allowance: 1000 });
+  t('Steuer: 3.000 $ Gewinn − 1.000 Pauschbetrag → 527,50 $', near(y1.taxable, 2000) && near(y1.total, 527.5) && near(y1.kap, 500) && near(y1.soli, 27.5), `${y1.total}`);
+  t('Steuer: Gewinn unter dem Sparerpauschbetrag → 0 $', computeYear({ stock: 800 }, {}, { allowance: 1000 }).total === 0);
+  t('Steuer: 2.000 € Pauschbetrag (verheiratet)', near(computeYear({ stock: 3000 }, {}, { allowance: 2000 }).total, 263.75));
+  const y2 = computeYear({ stock: -500, other: 2000 }, {}, { allowance: 1000 });
+  t('Steuer: Aktienverluste nur mit Aktiengewinnen (Vortrag 500 $)', near(y2.total, 263.75) && near(y2.carryOut.stock, 500), `${y2.total} / ${y2.carryOut.stock}`);
+  const y3 = computeYear({ stock: 2000, other: -500 }, {}, { allowance: 1000 });
+  t('Steuer: sonstige Verluste mindern auch Aktiengewinne', near(y3.taxable, 500) && near(y3.total, 131.88), `${y3.total}`);
+  const ty = {};
+  const tA = Date.UTC(2026, 3, 1);
+  const b1 = bookTax(ty, { t: tA, pot: 'stock', taxable: 3000 }, { allowance: 1000 });
+  const b2 = bookTax(ty, { t: tA + 864e5, pot: 'other', taxable: -1000 }, { allowance: 1000 });
+  t('Steuer: späterer Verlust im selben Jahr → Erstattung', near(b1, 527.5) && near(b2, -263.75) && near(ty['2026'].paid, 263.75), `${b1} / ${b2}`);
+  const ty2 = {};
+  bookTax(ty2, { t: Date.UTC(2025, 5, 1), pot: 'other', taxable: -800 }, {});
+  const b3 = bookTax(ty2, { t: Date.UTC(2026, 5, 1), pot: 'stock', taxable: 2000 }, {});
+  t('Steuer: Verlustvortrag ins nächste Jahr', near(b3, 52.75) && near(taxOverview(ty2, {}).years['2026'].carryIn.other, 800), String(b3));
+  const etf = saleRealization({ sym: 'VOO', type: 'etf', proceeds: 1100, used: [{ q: 1, c: 100, t: tA }], t: tA });
+  t('Steuer: Aktien-ETF mit 30 % Teilfreistellung (allgemeiner Topf)', etf.pot === 'other' && near(etf.taxable, 700) && near(etf.free, 300));
+  t('Steuer: Anleihen-ETF ohne Teilfreistellung, Aktie im Aktientopf', partialExemption('BND', 'etf') === 0 && potOf({ sym: 'AAPL', type: 'stock' }) === 'stock' && potOf({ sym: 'AAPL', type: 'stock', lev: true }) === 'other');
+  const tBuyOld = Date.UTC(2025, 0, 10);
+  const tBuyNew = Date.UTC(2026, 5, 1);
+  const cr = saleRealization({ sym: 'BTC-USD', type: 'crypto', proceeds: 3000, used: [{ q: 1, c: 1000, t: tBuyOld }, { q: 1, c: 1000, t: tBuyNew }], t: Date.UTC(2026, 6, 1) });
+  t('Steuer Krypto: über 1 Jahr gehalten steuerfrei, darunter steuerpflichtig (FIFO)', cr.pot === 'crypto' && near(cr.free, 500) && near(cr.taxable, 500), JSON.stringify(cr));
+  const berlinT = (s) => new Date(s).getTime();
+  t('Steuer Krypto: Jahresfrist endet erst mit Ablauf des Jahrestags', !heldOverYear(berlinT('2025-03-01T10:00:00+01:00'), berlinT('2026-03-01T23:30:00+01:00')) && heldOverYear(berlinT('2025-03-01T10:00:00+01:00'), berlinT('2026-03-02T00:30:00+01:00')));
+  t('Steuer Krypto: Kauf am 29.2. → steuerfrei ab 1.3. des Folgejahres', heldOverYear(berlinT('2024-02-29T12:00:00+01:00'), berlinT('2025-03-01T09:00:00+01:00')) && !heldOverYear(berlinT('2024-02-29T12:00:00+01:00'), berlinT('2025-02-28T20:00:00+01:00')));
+  t('Steuer Krypto: Freigrenze 1.000 € – darunter frei, ab 1.000 € alles steuerpflichtig', computeYear({ crypto: 999 }, {}, { cryptoRate: 30 }).cryptoTax === 0 && near(computeYear({ crypto: CRYPTO_FREE_LIMIT }, {}, { cryptoRate: 30 }).cryptoTax, 300));
+  t('Steuer: Einstellungen werden begrenzt (Kirchensteuer 8/9 %, Pauschbetrag 1.000/2.000)', normTax({ church: 7, allowance: 1500, cryptoRate: 99 }).church === 0 && normTax({ allowance: 1500 }).allowance === 1000 && normTax({ cryptoRate: 99 }).cryptoRate === 50);
+  // Durchgespielt: Kauf/Verkauf mit Steuer, danach Verlust → Erstattung
+  const gt = { cash: 10000, startCapital: 10000, positions: {}, orders: [], transactions: [], rules: { ...structuredClone(DEFAULT_RULES), tax: { enabled: true, church: 0, allowance: 1000, cryptoRate: 30 } } };
+  applyFill(gt, { sym: 'AAPL', name: 'Apple', type: 'stock', side: 'buy', qty: 10, price: 100 });
+  const s1 = applyFill(gt, { sym: 'AAPL', name: 'Apple', type: 'stock', side: 'sell', qty: 10, price: 300 });
+  t('Steuer im Spiel: 2.000 $ Gewinn → 263,75 $ Steuer, Bargeld nach Steuer', near(s1.tax, 263.75) && near(gt.cash, 11736.25), `${s1.tax} / ${gt.cash}`);
+  applyFill(gt, { sym: 'MSFT', name: 'Microsoft', type: 'stock', side: 'buy', qty: 10, price: 100 });
+  const s2 = applyFill(gt, { sym: 'MSFT', name: 'Microsoft', type: 'stock', side: 'sell', qty: 10, price: 50 });
+  t('Steuer im Spiel: späterer Verlust wird verrechnet (Erstattung 131,87 $)', near(s2.tax, -131.87) && near(gt.cash, 11736.25 - 1000 + 500 + 131.87), `${s2.tax} / ${gt.cash}`);
+  const gOff = { cash: 1000, positions: {}, orders: [], transactions: [], rules: structuredClone(DEFAULT_RULES) };
+  applyFill(gOff, { sym: 'AAPL', type: 'stock', side: 'buy', qty: 1, price: 100 });
+  const s3 = applyFill(gOff, { sym: 'AAPL', type: 'stock', side: 'sell', qty: 1, price: 2000 });
+  t('Steuer aus: kein Abzug', s3.tax === undefined && near(gOff.cash, 2900));
+}
+
+// ---------- Hebel & Short ----------
+{
+  const near = (a, b, eps = 0.006) => Math.abs(a - b) <= eps;
+  const rules0 = structuredClone(DEFAULT_RULES);
+  const gl = { cash: 10000, startCapital: 10000, positions: {}, orders: [], transactions: [], rules: rules0 };
+  const pv = previewLev(gl, { sym: 'AAPL', dir: 'long', lev: 5, amount: 1000, price: 100 });
+  t('Hebel-Vorschau: Long 5× mit 1.000 $ → Position 5.000 $, 50 Stück', !pv.error && pv.qty === 50 && near(pv.notional, 5000) && near(pv.margin, 1000), JSON.stringify(pv));
+  t('Hebel-Vorschau: Liquidationskurs schon vor dem Kauf (90 $ = −10 %)', near(pv.liq, 90, 0.01) && near(pv.move, 0.1, 1e-9), String(pv.liq));
+  const ps = previewLev(gl, { sym: 'AAPL', dir: 'short', lev: 2, amount: 1000, price: 100 });
+  t('Short-Vorschau: 2× mit 1.000 $ → automatische Schließung bei 125 $', !ps.error && ps.qty === 20 && near(ps.liq, 125, 0.01), String(ps.liq));
+  t('Hebel-Vorschau: zu wenig Bargeld / falscher Hebel / ohne Kurs', !!previewLev(gl, { sym: 'AAPL', dir: 'long', lev: 5, amount: 20000, price: 100 }).error && !!previewLev(gl, { sym: 'AAPL', dir: 'long', lev: 3, amount: 100, price: 100 }).error && !!previewLev(gl, { sym: 'AAPL', dir: 'long', lev: 2, amount: 100, price: 0 }).error);
+  t('Hebel: wählbar Long 2/5/10×, Short 1/2/5/10×', LEVERAGES.long.join() === '2,5,10' && LEVERAGES.short.join() === '1,2,5,10' && CLOSE_OUT === 0.5 && WARN_AT === 0.75);
+  const t0 = Date.UTC(2026, 11, 14, 15);
+  const L = applyLevOpen(gl, { sym: 'AAPL', name: 'Apple', type: 'stock', dir: 'long', lev: 5, qty: 50, price: 100, t: t0 });
+  t('Hebel eröffnen: Einsatz wird vom Bargeld geblockt', near(gl.cash, 9000) && gl.lev.length === 1 && gl.transactions.at(-1).side === 'open');
+  const up = levState(L, 110, t0);
+  const dn = levState(L, 92, t0);
+  t('Long: +10 % Kurs → +50 % auf den Einsatz; −8 % → Warnzone', near(up.pnl, 500) && near(up.ratio, 1.5) && near(dn.ratio, 0.6) && dn.ratio <= WARN_AT && dn.ratio > CLOSE_OUT);
+  t('Long: Finanzierung 6 % p. a. auf das geliehene Geld (4.000 $ → 240 $/Jahr)', near(finCost(L, t0 + 365 * 864e5), 240, 0.01) && near(finPerDay(L), 240 / 365, 1e-6));
+  t('Long: Liquidationskurs steigt mit den Finanzierungskosten', liqPrice(L, t0 + 365 * 864e5) > liqPrice(L, t0) && near(liqPrice(L, t0), 90, 1e-9));
+  const c1 = applyLevClose(gl, L.id, { price: 120, t: t0 });
+  t('Long schließen: +20 % Kurs → +1.000 $ Gewinn', near(c1.pnl, 1000) && near(gl.cash, 11000) && !gl.lev.length, `${c1.pnl} / ${gl.cash}`);
+  const S = applyLevOpen(gl, { sym: 'TSLA', name: 'Tesla', type: 'stock', dir: 'short', lev: 1, qty: 10, price: 100, t: t0 });
+  t('Short: fallender Kurs = Gewinn, steigender = Verlust', near(levState(S, 80, t0).pnl, 200) && near(levState(S, 130, t0).pnl, -300));
+  t('Short: Leihgebühr 3 % p. a. auf den Positionswert', near(finCost(S, t0 + 365 * 864e5), 30, 0.01));
+  const cS = applyLevClose(gl, S.id, { price: 150, reason: 'liquidation', t: t0 });
+  t('Short-Zwangsschließung bei +50 %: Hälfte des Einsatzes verloren', near(cS.pnl, -500) && cS.reason === 'liquidation' && cS.kind === 'liquidation', String(cS.pnl));
+  // Kurslücke über die Liquidationsgrenze hinaus + Negativsaldoschutz
+  const G = { dir: 'long', lev: 10, qty: 100, entry: 100, margin: 1000, fee: 0, openedAt: t0 };
+  const gap = closeAmounts(G, 85, 0, 9000, t0);
+  t('Kurslücke: Verlust über den Einsatz hinaus wird vom Bargeld bezahlt', near(gap.back, -500) && near(gap.result, -1500) && gap.absorbed === 0);
+  const neg = closeAmounts(G, 85, 0, 200, t0);
+  t('Negativsaldoschutz: Bargeld fällt nie unter 0', near(neg.back, -200) && near(neg.absorbed, 300) && near(neg.result, -1200));
+  t('Short-Risiko: Verlust wächst unbegrenzt mit dem Kurs', levState({ dir: 'short', lev: 1, qty: 10, entry: 100, margin: 1000, openedAt: t0 }, 400, t0).pnl === -3000);
+  // Hebel-Ergebnis mit Steuer (allgemeiner Topf)
+  const gx = { cash: 10000, positions: {}, orders: [], transactions: [], rules: { ...structuredClone(DEFAULT_RULES), tax: { enabled: true, church: 0, allowance: 1000, cryptoRate: 30 } } };
+  const X1 = applyLevOpen(gx, { sym: 'BTC-USD', name: 'Bitcoin', type: 'crypto', dir: 'long', lev: 2, qty: 0.1, price: 50000, t: t0 });
+  const x1 = applyLevClose(gx, X1.id, { price: 60000, t: t0 });
+  const X2 = applyLevOpen(gx, { sym: 'BTC-USD', name: 'Bitcoin', type: 'crypto', dir: 'short', lev: 2, qty: 0.1, price: 60000, t: t0 });
+  const x2 = applyLevClose(gx, X2.id, { price: 50000, t: t0 });
+  t('Hebel & Steuer: Gewinne im allgemeinen Topf, Pauschbetrag zuerst', near(x1.pnl, 1000) && (x1.tax || 0) === 0 && near(x2.tax, 263.75) && near(gx.taxYears['2026'].other, 2000), `${x1.tax} / ${x2.tax}`);
+}
+
+// ---------- Aufladungen (Verfasser) ----------
+{
+  const near = (a, b, eps = 1e-6) => Math.abs(a - b) <= eps;
+  const gd = { cash: 5000, startCapital: 10000, units: 10000, positions: {}, orders: [], transactions: [], deposits: [] };
+  applyDeposit(gd, 6000, 12000, Date.UTC(2026, 11, 14));
+  t('Aufladung: neue Anteile zum aktuellen Anteilswert (1,20)', near(gd.units, 15000) && near(gd.cash, 11000) && gd.deposits.length === 1);
+  const pts = [{ t: 1, v: 10000, u: 10000, d: 0 }, { t: 2, v: 12000, u: 10000, d: 0 }, { t: 3, v: 18000, u: 15000, d: 6000 }];
+  const ch = stats.changeSince(pts, { v: 18000, u: 15000, d: 6000 }, 0);
+  t('Aufladung zählt nicht als Gewinn: +2.000 $ bzw. +20 % seit Start', near(ch.abs, 2000) && near(ch.pct, 0.2), JSON.stringify(ch));
+  const ch2 = stats.changeSince(pts, { v: 18000, u: 15000, d: 6000 }, 2);
+  t('Aufladung: seit dem Punkt davor ±0 %', near(ch2.abs, 0) && near(ch2.pct, 0));
+  let err = '';
+  try { applyDeposit(gd, 0, 18000); } catch (e) { err = e.message; }
+  t('Aufladung: 0 $ wird abgelehnt, Obergrenze gesetzt', !!err && MAX_DEPOSIT === 10_000_000);
+}
+
+// ---------- Sparplan & Zinseszins ----------
+{
+  const near = (a, b, eps = 0.01) => Math.abs(a - b) <= eps;
+  const z0 = savingsPlan({ monthly: 100, years: 10, rate: 0 });
+  t('Sparplan: ohne Rendite = Summe der Einzahlungen', near(z0.final, 12000) && near(z0.gain, 0) && z0.pts.length === 11);
+  const z1 = savingsPlan({ monthly: 0, years: 10, rate: 7, start: 10000 });
+  t('Zinseszins: 10.000 € bei 7 % über 10 Jahre → 19.671,51 €', near(z1.final, 10000 * 1.07 ** 10), String(z1.final));
+  const r = 1.06 ** (1 / 12) - 1;
+  const fv = (100 * ((1 + r) ** 360 - 1)) / r;
+  const z2 = savingsPlan({ monthly: 100, years: 30, rate: 6 });
+  t('Sparplan: 100 €/Monat, 30 Jahre, 6 % → rund 97.451 €', near(z2.final, fv) && near(z2.paid, 36000) && Math.round(z2.final) === 97451, String(z2.final));
+  const z3 = savingsPlan({ monthly: 100, years: 30, rate: 6, ter: 0.2 });
+  t('Sparplan: Kosten (TER) mindern das Ergebnis wie eine geringere Rendite', near(z3.final, savingsPlan({ monthly: 100, years: 30, rate: 5.8 }).final) && z3.final < z2.final);
+  const z4 = savingsPlan({ monthly: 100, years: 20, rate: 6, inflation: 2 });
+  t('Inflation: Kaufkraft heute = Endwert ÷ 1,02^Jahre; Bargeld verliert Kaufkraft', near(z4.real, z4.final / 1.02 ** 20) && near(z4.cashReal, 24000 / 1.02 ** 20) && z4.inflationLoss > 0);
+  t('Grundzulage: unter 120 €/Jahr keine, 50 % bis 360 €, 25 % bis 1.800 €, höchstens 540 €', grundzulage(119) === 0 && grundzulage(120) === 60 && grundzulage(360) === 180 && grundzulage(1800) === 540 && grundzulage(5000) === 540);
+}
+
+// ---------- Depot-Ring & Markierungen ----------
+{
+  const lay = sunburstLayout([
+    { id: 'a', children: [{ id: 'x', value: 30 }, { id: 'y', value: 10 }] },
+    { id: 'b', children: [{ id: 'z', value: 60 }] },
+    { id: 'c', children: [{ id: 'leer', value: 0 }] },
+  ]);
+  const full = lay.groups.at(-1).a1;
+  t('Ring: innen Kategorien, außen Positionen – lückenlos um den Kreis', lay.groups.length === 2 && Math.abs(full - 2 * Math.PI) < 1e-9 && Math.abs(lay.groups[0].a1 / (2 * Math.PI) - 0.4) < 1e-9);
+  const ga = lay.groups[0];
+  t('Ring: Positionen liegen innerhalb ihrer Kategorie', Math.abs(ga.children[0].a0 - ga.a0) < 1e-9 && Math.abs(ga.children.at(-1).a1 - ga.a1) < 1e-9 && ga.children[0].a1 - ga.children[0].a0 > ga.children[1].a1 - ga.children[1].a0);
+  t('Ring: Bogen-Pfad ist gültig', /^M[\d. -]+A/.test(arcPath(50, 50, 20, 40, 0, 1)) || /^M/.test(arcPath(50, 50, 20, 40, 0, 1)));
+  t('Ring: kräftige Kategoriefarben inkl. Bargeld, abgestufte Positionsfarben', CATS.length === 5 && CATS.some((c) => c.id === 'cash' && c.color.includes('--cat-cash')) && tint('red', 0) === 'red' && tint('red', 1).startsWith('color-mix') && TINT_COUNT === 8);
+  // viele Positionen: höchstens 8 je Kategorie, Rest als „Weitere“
+  const many = {};
+  for (let i = 0; i < 14; i++) many[`T${i}`] = { qty: 1, cost: 100 + i, name: `Test ${i}`, type: 'stock' };
+  many['BTC-USD'] = { qty: 0.01, cost: 500, name: 'Bitcoin', type: 'crypto' };
+  const gg = { positions: many, orders: [], lev: [], cash: 1000 };
+  const groups = typeGroups(gg, { cash: 1000 });
+  const st = groups.find((x) => x.id === 'stock');
+  t('Ring mit vielen Positionen: 14 Aktien → 7 einzeln + „Weitere“', st.children.length === 8 && st.children.at(-1).name === 'Weitere' && /7 Positionen/.test(st.children.at(-1).sub), `${st.children.length} / ${st.children.at(-1).sub}`);
+  const slotsBefore = JSON.stringify(gg.colorSlots);
+  typeGroups(gg, { cash: 1000 });
+  t('Ring: Farbe je Position bleibt beim Neuzeichnen gleich', JSON.stringify(gg.colorSlots) === slotsBefore && groups.find((x) => x.id === 'cash').children[0].value === 1000);
+  // Käufe im Chart
+  const gm = { positions: { AAPL: { qty: 3, cost: 900 } }, lev: [{ id: 'p', sym: 'AAPL', dir: 'short', lev: 2, qty: 1, entry: 300, margin: 150, openedAt: Date.now() }], transactions: [
+    { sym: 'AAPL', side: 'buy', qty: 3, price: 300, total: 900, t: 1 },
+    { sym: 'AAPL', side: 'sell', qty: 1, price: 320, total: 320, pnl: 20, t: 2 },
+    { sym: 'AAPL', side: 'open', dir: 'short', lev: 2, qty: 1, price: 300, margin: 150, gross: 300, t: 3 },
+    { sym: 'MSFT', side: 'buy', qty: 1, price: 400, total: 400, t: 4 },
+  ] };
+  const mk = tradeMarkers(gm, 'AAPL');
+  t('Chart: jeder Kauf/Verkauf als Markierung (▲ grün / ▼ rot) mit Kurs und Zeit', mk.length === 3 && mk[0].shape === 'up' && mk[0].color === '--buy' && mk[1].shape === 'down' && mk[2].shape === 'down' && mk[0].v === 300 && mk[0].lines.some((l) => l.includes('Betrag')));
+  t('Chart: Titel der Markierungen', tradeTitle(gm.transactions[0]) === 'Kauf' && tradeTitle(gm.transactions[2]) === 'Short 2× eröffnet' && !isUpTrade(gm.transactions[2]));
+  const rl = refLinesFor(gm, 'AAPL');
+  t('Chart: gestrichelte Linie für den Ø-Kaufkurs (300 $) + Short-Linien', rl[0].v === 300 && rl[0].color === '--avg' && rl.some((x) => x.color === '--sell' && Math.abs(x.v - 375) < 0.01), rl.map((x) => `${x.v}`).join(', '));
 }
 
 (async () => {
@@ -388,6 +586,30 @@ t('Import: kaputte Datei wird abgelehnt', !!junk, junk);
   lim2.dropBelow(1000, new Error('Test-Ende'));
   low.catch(() => {});
   high.catch(() => {});
+  // ---------- Verfasser-Code (eigener Test-Code, nicht der echte) ----------
+  {
+    const TEST_SPEC = { salt: '00112233445566778899aabbccddeeff', iter: 1000, hash: '9bc4bd249309394b9cfaa9b542aa28acc6d7a44416156a22cf2be442f229ae93' };
+    t('Verfasser: Code ohne Groß-/Kleinschreibung und Leerzeichen', normCode(' TestCode-123 ') === 'testcode-123');
+    t('Verfasser: PBKDF2-Hash des Test-Codes stimmt', (await hashCode('testcode-123', TEST_SPEC)) === TEST_SPEC.hash);
+    t('Verfasser: richtiger Code (auch groß geschrieben) öffnet', (await checkCode('testcode-123', TEST_SPEC)) && (await checkCode('TESTCODE-123 ', TEST_SPEC)));
+    t('Verfasser: falscher oder leerer Code öffnet nicht', !(await checkCode('testcode-124', TEST_SPEC)) && !(await checkCode('', TEST_SPEC)) && !(await checkCode('   ', TEST_SPEC)));
+    t('Verfasser: Wartezeit nach Fehlversuchen (ab 3: 30 s, dann doppelt, max. 15 min)', waitAfter(2) === 0 && waitAfter(3) === 30e3 && waitAfter(4) === 60e3 && waitAfter(20) === 15 * 60e3);
+    t('Verfasser: im Code steht nur ein starker Hash (600.000 Runden, Salz)', AUTHOR_SPEC.iter >= 600000 && /^[0-9a-f]{32}$/.test(AUTHOR_SPEC.salt) && /^[0-9a-f]{64}$/.test(AUTHOR_SPEC.hash));
+  }
+  // ---------- Alle „i“-Knöpfe der App führen zu einer Erklärung ----------
+  {
+    const files = ['ui.js', 'views/home.js', 'views/depot.js', 'views/stock.js', 'views/order.js', 'views/levsheet.js', 'views/settings.js', 'views/sparen.js', 'views/watchlist.js', 'views/search.js', 'views/onboarding.js'];
+    const topics = new Set();
+    for (const f of files) {
+      const src = await fetch(`../js/${f}`).then((r) => r.text());
+      for (const m of src.matchAll(/infoBtn\('([a-z0-9-]+)'\)/g)) topics.add(m[1]);
+      for (const m of src.matchAll(/labelInfo\([^;]*?,\s*'([a-z0-9-]+)'\s*[,)]/g)) topics.add(m[1]);
+      for (const m of src.matchAll(/showHelp\('([a-z0-9-]+)'\)/g)) topics.add(m[1]);
+    }
+    for (const tag of ['div', 'span', 'h1', 'h2', 'h3', 'p', 'strong', 'label']) topics.delete(tag); // labelInfo(text, variable, 'h2')
+    const bad = [...topics].filter((x) => !HELP[x] && !HELP_TO_LEX[x] && !LEX_BY_ID[x]);
+    t(`Alle ${topics.size} „i“-Erklärungen der App gibt es`, topics.size > 30 && !bad.length, bad.join(', '));
+  }
   document.getElementById('summary').textContent = `${pass} bestanden, ${fail} fehlgeschlagen`;
   document.getElementById('summary').className = fail ? 'fail' : 'ok';
   window.__testResult = { pass, fail };

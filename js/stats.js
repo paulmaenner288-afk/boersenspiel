@@ -49,28 +49,47 @@ export function valueAt(points, t) {
   return ref || points[0] || null;
 }
 
+// Anteilswert eines Verlaufspunkts (u = Anteile). Aufladungen kaufen neue Anteile zum aktuellen Wert –
+// dadurch zählen sie nicht als Gewinn (zeitgewichtete Rendite, wie bei einem Fonds).
+export function navOf(p) {
+  return p && p.u > 0 ? p.v / p.u : null;
+}
+
 // Veränderung seit „from“: Bezug ist der letzte gespeicherte Wert bis zu diesem Zeitpunkt.
-export function changeSince(points, nowV, from) {
-  if (!points?.length || !Number.isFinite(nowV)) return null;
+// now: aktueller Wert (Zahl) oder Punkt { v, u, d } – mit u/d bleiben Aufladungen außen vor.
+export function changeSince(points, now, from) {
+  const cur = typeof now === 'number' ? { v: now } : now;
+  if (!points?.length || !Number.isFinite(cur?.v)) return null;
   const ref = valueAt(points, from);
-  const abs = nowV - ref.v;
-  return { abs, pct: ref.v ? abs / ref.v : null, refV: ref.v, refT: ref.t };
+  const abs = (cur.v - (cur.d || 0)) - (ref.v - (ref.d || 0));
+  const nr = navOf(ref);
+  const nc = navOf(cur);
+  const pct = nr && nc ? nc / nr - 1 : ref.v ? abs / ref.v : null;
+  return { abs, pct, refV: ref.v, refT: ref.t };
 }
 
 // Höchststand und größter Rückgang vom jeweiligen Höchststand (Max. Drawdown)
+// Rückgänge in % rechnet die Funktion mit dem Anteilswert (Aufladungen sind kein Kursgewinn);
+// Höchststand und die Beträge beim Rückgang sind echte Vermögenswerte.
 export function drawdown(points) {
   let peak = -Infinity;
   let peakT = null;
+  let peakN = -Infinity;
+  let peakNV = null;
+  let peakNT = null;
   const out = { peak: null, peakT: null, maxDD: 0, ddPeak: null, ddPeakT: null, ddLow: null, ddLowT: null, current: 0 };
   for (const p of points || []) {
     if (!Number.isFinite(p.v)) continue;
     if (p.v > peak) { peak = p.v; peakT = p.t; }
-    const dd = peak > 0 ? (peak - p.v) / peak : 0;
-    if (dd > out.maxDD) Object.assign(out, { maxDD: dd, ddPeak: peak, ddPeakT: peakT, ddLow: p.v, ddLowT: p.t });
+    const n = navOf(p) ?? p.v;
+    if (n > peakN) { peakN = n; peakNV = p.v; peakNT = p.t; }
+    const dd = peakN > 0 ? (peakN - n) / peakN : 0;
+    if (dd > out.maxDD) Object.assign(out, { maxDD: dd, ddPeak: peakNV, ddPeakT: peakNT, ddLow: p.v, ddLowT: p.t });
   }
   if (peakT == null) return out;
   const last = points.at(-1);
-  return { ...out, peak, peakT, current: peak > 0 ? Math.max(0, (peak - last.v) / peak) : 0 };
+  const nLast = navOf(last) ?? last.v;
+  return { ...out, peak, peakT, current: peakN > 0 ? Math.max(0, (peakN - nLast) / peakN) : 0 };
 }
 
 // Positionen auswerten. items: [{ sym, name, type, value, cost }] (value = null ohne Kurs)
@@ -87,13 +106,14 @@ export function positionsSummary(items) {
   };
 }
 
-// Verkäufe: realisierter Gewinn/Verlust und Trefferquote
+// Verkäufe und geschlossene Hebel-/Short-Positionen: realisierter Gewinn/Verlust, Trefferquote, Steuer
 export function realizedStats(transactions) {
-  const sells = (transactions || []).filter((t) => t.side === 'sell' && Number.isFinite(t.pnl));
+  const sells = (transactions || []).filter((t) => (t.side === 'sell' || t.side === 'close') && Number.isFinite(t.pnl));
   const wins = sells.filter((t) => t.pnl > EPS_MONEY).length;
   const losses = sells.filter((t) => t.pnl < -EPS_MONEY).length;
   return {
     realized: sells.reduce((s, t) => s + t.pnl, 0),
+    tax: (transactions || []).reduce((s, t) => s + (Number.isFinite(t.tax) ? t.tax : 0), 0),
     sells: sells.length,
     wins,
     losses,
@@ -103,7 +123,7 @@ export function realizedStats(transactions) {
 
 // Aufteilung nach Art. positions: { sym: { qty, cost, type } }, priceOf(sym) → Kurs oder null
 export function allocationByType(positions, priceOf, cash) {
-  const out = { stock: 0, etf: 0, crypto: 0, cash: Math.max(0, cash || 0) };
+  const out = { stock: 0, etf: 0, crypto: 0, lev: 0, cash: Math.max(0, cash || 0) };
   for (const [sym, p] of Object.entries(positions || {})) {
     const price = priceOf(sym);
     const v = Number.isFinite(price) ? p.qty * price : p.cost; // ohne Kurs zählt der Kaufwert
@@ -119,8 +139,10 @@ export function allocationByType(positions, priceOf, cash) {
 export function compareToBenchmark(points, start, benchNow) {
   if (!points?.length || !(start?.price > 0) || !(benchNow > 0)) return null;
   const ref = valueAt(points, start.t);
-  const nowV = points.at(-1).v;
-  const myPct = ref.v ? nowV / ref.v - 1 : 0;
+  const last = points.at(-1);
+  const nr = navOf(ref);
+  const nl = navOf(last);
+  const myPct = nr && nl ? nl / nr - 1 : ref.v ? last.v / ref.v - 1 : 0;
   const benchPct = benchNow / start.price - 1;
   return { myPct, benchPct, diffPts: (myPct - benchPct) * 100, since: Math.max(start.t, ref.t), refV: ref.v };
 }
@@ -130,7 +152,9 @@ export function compareToBenchmark(points, start, benchNow) {
 export function benchmarkSeries(points, start, benchPoints, benchNow, now) {
   const ref = valueAt(points, start.t);
   const t0 = Math.max(start.t, ref.t);
-  const me = [{ t: t0, v: 0 }, ...points.filter((p) => p.t > t0).map((p) => ({ t: p.t, v: p.v / ref.v - 1 }))];
+  const nr = navOf(ref);
+  const rel = (p) => (nr && navOf(p) ? navOf(p) / nr - 1 : p.v / ref.v - 1);
+  const me = [{ t: t0, v: 0 }, ...points.filter((p) => p.t > t0).map((p) => ({ t: p.t, v: rel(p) }))];
   const bench = [{ t: t0, v: 0 }, ...(benchPoints || []).filter((p) => p.t > t0 && p.price > 0).map((p) => ({ t: p.t, v: p.price / start.price - 1 }))];
   if (benchNow > 0 && now > (bench.at(-1)?.t || 0)) bench.push({ t: now, v: benchNow / start.price - 1 });
   return { me, bench };

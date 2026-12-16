@@ -3,37 +3,87 @@
 
 import { el, icon, fmtMoney, fmtPrice, fmtPct, fmtQty, fmtStamp, fmtDate, fmtDateTime, fmtClock, toneOf, setKids, addKids } from '../util.js';
 import { game, prefs, setPrefs, setBenchStart } from '../store.js';
-import { valuation, positionStats, openOrders } from '../trade.js';
-import { LineChart, allocationRing } from '../charts.js';
+import { valuation, positionStats, openOrders, reservedCash, taxIfSoldNow } from '../trade.js';
+import { LineChart, sunburst, tint, TINT_COUNT } from '../charts.js';
 import * as api from '../api.js';
 import * as market from '../market.js';
-import { avatar, labelInfo, emptyState, qNode, infoBtn, segmented } from '../ui.js';
+import { avatar, labelInfo, emptyState, qNode, infoBtn, segmented, levRow, levBadge } from '../ui.js';
 import { orderItem } from './stock.js';
 import { displaySym, isCrypto, unitOf, BENCHMARKS } from '../symbols.js';
 import * as stats from '../stats.js';
+import { levState } from '../lev.js';
+import { taxOverview, taxYear, taxRates } from '../tax.js';
+import { tradeTitle, isUpTrade } from '../marks.js';
 
-const SLOT_COUNT = 6;
 const MIN_SPAN = 15 * 60e3; // Charts erst ab 15 Minuten Verlauf – vorher sagen sie nichts aus
+const MAX_KIDS = 8; // Positionen pro Kategorie im äußeren Ring (der Rest als „Weitere“)
 
 // „3,5 Stk.“ bzw. „0,0015 BTC“
 const qtyText = (sym, q) => `${fmtQty(q)} ${isCrypto(sym) ? unitOf(sym) : 'Stk.'}`;
 
-// Aufteilung nach Art für das Ring-Diagramm (Farben folgen der Art, nie dem Rang)
-export function typeParts(g, v) {
-  const a = stats.allocationByType(g.positions, (s) => api.getQuote(s)?.price ?? null, v.cash);
-  return [
-    { name: 'Aktien', value: a.stock, color: 'var(--series-1)' },
-    { name: 'ETFs', value: a.etf, color: 'var(--series-2)' },
-    { name: 'Krypto', value: a.crypto, color: 'var(--series-7)' },
-    { name: 'Bargeld', value: a.cash, color: 'var(--neutral-fill)' },
-  ];
+// Kategorien mit kräftigen, gut unterscheidbaren Farben (auch Bargeld farbig)
+export const CATS = [
+  { id: 'stock', name: 'Aktien', color: 'var(--cat-stock)' },
+  { id: 'etf', name: 'ETFs', color: 'var(--cat-etf)' },
+  { id: 'crypto', name: 'Krypto', color: 'var(--cat-crypto)' },
+  { id: 'lev', name: 'Hebel & Short', color: 'var(--cat-lev)' },
+  { id: 'cash', name: 'Bargeld', color: 'var(--cat-cash)' },
+];
+
+// Ring in zwei Ebenen: innen Kategorien, außen Positionen. Die Farbabstufung folgt dem Wert
+// (fester Platz pro Wert), nicht dem Rang – sie bleibt gleich, wenn sich die Reihenfolge ändert.
+export function typeGroups(g, v) {
+  const kids = { stock: [], etf: [], crypto: [], lev: [], cash: [] };
+  for (const [sym, p] of Object.entries(g.positions)) {
+    const q = api.getQuote(sym);
+    const k = p.type === 'etf' ? 'etf' : p.type === 'crypto' ? 'crypto' : 'stock';
+    kids[k].push({ id: `${k}:${sym}`, key: sym, name: displaySym(sym), sub: p.name, value: q ? p.qty * q.price : p.cost });
+  }
+  for (const p of g.lev || []) {
+    const q = api.getQuote(p.sym);
+    const eq = q ? levState(p, q.price).equity : p.margin;
+    kids.lev.push({ id: `lev:${p.id}`, key: p.id, name: `${p.dir === 'short' ? 'Short' : 'Long'} ${p.lev}× ${displaySym(p.sym)}`, sub: p.name, value: Math.max(0, eq) });
+  }
+  const reserved = Math.min(reservedCash(g), Math.max(0, v.cash));
+  const free = Math.max(0, v.cash - reserved);
+  kids.cash.push({ id: 'cash:free', key: 'cash', name: reserved > 0 ? 'Frei verfügbar' : 'Bargeld', value: free });
+  if (reserved > 0) kids.cash.push({ id: 'cash:res', key: 'cash-res', name: 'Für Orders reserviert', value: reserved });
+  g.colorSlots ||= {};
+  return CATS.map((c) => {
+    let list = kids[c.id].filter((x) => x.value > 0).sort((a, b) => b.value - a.value);
+    if (list.length > MAX_KIDS) {
+      const rest = list.slice(MAX_KIDS - 1);
+      list = [...list.slice(0, MAX_KIDS - 1), { id: `${c.id}:rest`, key: `${c.id}-rest`, name: 'Weitere', sub: `${rest.length} Positionen`, value: rest.reduce((s, x) => s + x.value, 0) }];
+    }
+    // feste Farbstufe je Wert innerhalb der Kategorie
+    const taken = new Set();
+    for (const x of list) {
+      const k = `t:${x.key}`;
+      let slot = g.colorSlots[k];
+      if (!(slot >= 0 && slot < TINT_COUNT) || taken.has(slot)) {
+        slot = [...Array(TINT_COUNT).keys()].find((i) => !taken.has(i)) ?? 0;
+        g.colorSlots[k] = slot;
+      }
+      taken.add(slot);
+      x.color = tint(c.color, slot);
+    }
+    return { ...c, children: list };
+  });
 }
 
-// Verlauf des Gesamtvermögens + aktueller Wert als letzter Punkt
-function allPoints(g, v) {
-  const pts = g.history.map((p) => ({ t: p.t, v: p.v }));
-  if (!v.missing.length && Date.now() > (pts.at(-1)?.t || 0)) pts.push({ t: Date.now(), v: v.total });
+// Verlauf des Gesamtvermögens + aktueller Wert als letzter Punkt (mit Anteilen u und Aufladungen d)
+export function allPoints(g, v) {
+  const pts = g.history.map((p) => ({ t: p.t, v: p.v, u: p.u, d: p.d || 0 }));
+  if (!v.missing.length && Date.now() > (pts.at(-1)?.t || 0)) pts.push({ t: Date.now(), v: v.total, u: g.units, d: v.deposits });
   return pts;
+}
+
+// Aufladungen als Markierung im Vermögensverlauf
+export function depositMarkers(g, pts) {
+  return (g.deposits || []).map((d) => ({
+    t: d.t, v: stats.valueAt(pts, d.t + 1).v, shape: 'plus', color: '--accent-fill',
+    title: 'Aufladung durch Verfasser', lines: [`+${fmtMoney(d.amount)} aufs Bargeld`, 'zählt nicht als Gewinn', `${fmtDateTime(d.t)} Uhr`],
+  }));
 }
 
 // Achsenbeschriftung passend zur Spanne
@@ -55,8 +105,10 @@ export function render(root) {
   // ---------- Übersicht ----------
   const summary = el('section', { class: 'card' });
   function renderSummary(v) {
-    const realized = g.transactions.filter((t) => t.side === 'sell').reduce((s, t) => s + (t.pnl || 0), 0);
+    const rs = stats.realizedStats(g.transactions);
     const fees = g.transactions.reduce((s, t) => s + (t.fee || 0), 0);
+    const taxOn = !!g.rules.tax?.enabled;
+    const taxNow = taxOn ? taxIfSoldNow(g) : null;
     setKids(summary,
       el('div', { class: 'stats stats-4' },
         statBig(labelInfo('Gesamtvermögen', 'vermoegen'), fmtMoney(v.total)),
@@ -64,12 +116,16 @@ export function render(root) {
         statBig(labelInfo('Bargeld', 'bargeld'), fmtMoney(v.cash)),
         statBig(labelInfo('Gewinn/Verlust', 'gv'), el('span', { class: `tone-${toneOf(v.pnl, 0.005)}`, text: `${fmtMoney(v.pnl, { sign: true })} (${fmtPct(v.pnlPct)})` })),
       ),
-      pro ? el('div', { class: 'stats stats-4 sub-stats' },
-        stat('Seit Spielstart', el('span', { class: `tone-${toneOf(v.totalPnl, 0.005)}`, text: `${fmtMoney(v.totalPnl, { sign: true })} (${fmtPct(v.totalPnlPct)})` })),
-        stat('Realisiert (Verkäufe)', el('span', { class: `tone-${toneOf(realized, 0.005)}`, text: fmtMoney(realized, { sign: true }) })),
-        stat('Bezahlte Gebühren', fmtMoney(fees)),
-        stat('Eingesetzt (offen)', fmtMoney(v.cost)),
-      ) : null,
+      el('div', { class: 'stats stats-4 sub-stats' },
+        stat(labelInfo('Seit Spielstart', 'aufladung'), el('span', { class: `tone-${toneOf(v.totalPnl, 0.005)}`, text: `${fmtMoney(v.totalPnl, { sign: true })} (${fmtPct(v.totalPnlPct)})` })),
+        v.lev.count ? stat(labelInfo('Hebel & Short', 'hebel'), el('span', {}, fmtMoney(Math.max(0, v.lev.equity)), ' ', el('span', { class: `small tone-${toneOf(v.lev.pnl, 0.005)}`, text: fmtMoney(v.lev.pnl, { sign: true }) }))) : null,
+        v.deposits ? stat(labelInfo('Aufladungen', 'aufladung'), `+${fmtMoney(v.deposits)}`) : null,
+        stat(labelInfo('Realisiert', 'realisiert'), el('span', { class: `tone-${toneOf(rs.realized, 0.005)}`, text: fmtMoney(rs.realized, { sign: true }) })),
+        taxOn ? stat(labelInfo('Realisiert nach Steuer', 'abgeltungsteuer'), el('span', { class: `tone-${toneOf(rs.realized - rs.tax, 0.005)}`, text: fmtMoney(rs.realized - rs.tax, { sign: true }) })) : null,
+        taxOn && taxNow != null && !v.missing.length ? stat(labelInfo('Nach Steuern (wenn du jetzt alles verkaufst)', 'abgeltungsteuer'), fmtMoney(v.total - taxNow)) : null,
+        pro ? stat('Bezahlte Gebühren', fmtMoney(fees)) : null,
+        pro ? stat('Eingesetzt (offen)', fmtMoney(v.cost)) : null,
+      ),
       v.missing.length ? el('p', { class: 'muted small', text: `Für ${v.missing.map(displaySym).join(', ')} fehlt noch ein Kurs – dort zählt bis dahin der Kaufwert.` }) : null,
     );
   }
@@ -99,7 +155,7 @@ export function render(root) {
     const now = Date.now();
     const per = stats.PERIODS.find((p) => p.key === period);
     const from = stats.periodStart(period, now, g.createdAt);
-    const ch = stats.changeSince(pts, pts.at(-1).v, from);
+    const ch = stats.changeSince(pts, pts.at(-1), from);
     const ref = stats.valueAt(pts, from);
     const series = [{ t: from, v: ref.v }, ...pts.filter((p) => p.t > from)];
     const younger = period !== 'start' && from === g.createdAt;
@@ -122,6 +178,7 @@ export function render(root) {
       fmtAxis: (x) => fmtMoney(x, { decimals: 0 }),
       fmtTick: tickFmt(span),
       fmtTime: (t) => `${fmtDateTime(t)} Uhr`,
+      markers: depositMarkers(g, pts),
     });
   }
 
@@ -139,14 +196,21 @@ export function render(root) {
       : el('div', { class: 'list' }, emptyState('Dein Depot ist leer', 'Kaufe deinen ersten Wert über die Startseite oder die Suche.',
         el('a', { class: 'btn btn-secondary', href: '#/suche' }, icon('search', { size: 18 }), 'Wert suchen'))),
   );
+  // ---------- Hebel & Short ----------
+  const levList = (g.lev || []).length
+    ? el('section', {},
+      el('div', { class: 'section-head' }, labelInfo('Hebel & Short', 'hebel', 'h2')),
+      el('div', { class: 'list' }, g.lev.map((p) => levRow(p))),
+      el('p', { class: 'muted small source-note', text: 'Wert = dein Einsatz plus Gewinn bzw. minus Verlust und Finanzierungskosten. Prozent beziehen sich auf den Einsatz.' }))
+    : null;
 
   // ---------- Kennzahlen ----------
   const kpiCard = el('section', { class: 'card' });
   function renderKpis(v) {
     const pts = allPoints(g, v);
     const now = Date.now();
-    const nowV = pts.at(-1).v;
-    const chg = (key) => stats.changeSince(pts, nowV, stats.periodStart(key, now, g.createdAt));
+    const nowP = pts.at(-1);
+    const chg = (key) => stats.changeSince(pts, nowP, stats.periodStart(key, now, g.createdAt));
     const dd = stats.drawdown(pts);
     const ps = stats.positionsSummary(Object.entries(g.positions).map(([sym, p]) => {
       const q = api.getQuote(sym);
@@ -169,22 +233,66 @@ export function render(root) {
         kpi('Bester Wert', posText(ps.best), ps.best ? fmtMoney(ps.best.pnl, { sign: true }) : ''),
         kpi('Schwächster Wert', posText(ps.worst), ps.worst ? fmtMoney(ps.worst.pnl, { sign: true }) : ''),
         kpi('Im Plus', ps.count ? `${ps.winners} von ${ps.count}` : '–', ps.count ? `${fmtPct(ps.winners / ps.count, { sign: false, decimals: 0 })}${ps.losers ? ` · ${ps.losers} im Minus` : ''}` : 'noch keine Werte'),
-        kpi(labelInfo('Realisiert', 'realisiert'), changeNode({ abs: rs.realized }, { pct: false }), 'aus Verkäufen'),
+        kpi(labelInfo('Realisiert', 'realisiert'), changeNode({ abs: rs.realized }, { pct: false }), g.rules.tax?.enabled ? `vor Steuer · Steuer ${fmtMoney(rs.tax)}` : 'aus Verkäufen'),
         kpi(labelInfo('Offen', 'realisiert'), changeNode({ abs: v.pnl }, { pct: false }), 'Buchgewinn im Depot'),
         kpi(labelInfo('Trefferquote', 'trefferquote'), rs.sells ? fmtPct(rs.hitRate, { sign: false, decimals: 0 }) : '–',
           rs.sells ? `${rs.wins} von ${rs.sells} Verkäufen mit Gewinn` : 'noch keine Verkäufe'),
       ),
-      el('p', { class: 'muted small', text: 'Veränderungen, Höchststand und Rückgang berechnet die App aus deinem gespeicherten Verlauf.' }),
+      el('p', { class: 'muted small', text: `Veränderungen, Höchststand und Rückgang berechnet die App aus deinem gespeicherten Verlauf.${g.deposits?.length ? ' Aufladungen durch den Verfasser rechnet sie heraus – sie zählen nicht als Gewinn.' : ''}` }),
     );
   }
 
-  // ---------- Aufteilung nach Art ----------
-  const typeRing = allocationRing({ label: 'Aufteilung nach Art', centerTitle: 'Gesamtvermögen' });
+  // ---------- Aufteilung: Ring in zwei Ebenen ----------
+  const typeRing = sunburst({ label: 'Aufteilung deines Vermögens', centerTitle: 'Gesamtvermögen' });
   const typeCard = el('section', { class: 'card ring-card' },
-    el('h2', { class: 'card-title' }, labelInfo('Aufteilung nach Art', 'aufteilung')),
+    el('h2', { class: 'card-title' }, labelInfo('Aufteilung', 'aufteilung')),
+    el('p', { class: 'muted small ring-hint', text: 'Innen die Arten, außen deine einzelnen Positionen. Tippe oder zeige auf einen Abschnitt.' }),
     typeRing.node);
   function renderTypeAlloc(v) {
-    typeRing.update(typeParts(g, v));
+    typeRing.update(typeGroups(g, v));
+  }
+
+  // ---------- Kapitalertragsteuer ----------
+  const taxCard = el('section', { class: 'card tax-card' });
+  function renderTax(v) {
+    const on = !!g.rules.tax?.enabled;
+    const years = Object.keys(g.taxYears || {}).sort();
+    taxCard.hidden = !on && !years.length;
+    if (taxCard.hidden) return;
+    const ov = taxOverview(g.taxYears, g.rules.tax);
+    const y = taxYear(Date.now());
+    const cur = ov.years[y] || null;
+    const led = g.taxYears?.[y] || { stock: 0, other: 0, crypto: 0, free: 0 };
+    const r = taxRates(g.rules.tax.church);
+    const taxNow = on ? taxIfSoldNow(g) : null;
+    setKids(taxCard,
+      el('h2', { class: 'card-title' }, labelInfo(`Steuer ${y}`, 'abgeltungsteuer')),
+      on ? null : el('p', { class: 'notice notice-info', text: 'Die Kapitalertragsteuer ist gerade ausgeschaltet (Einstellungen → Spielregeln). Hier siehst du, was bisher gebucht wurde.' }),
+      el('div', { class: 'stats tax-grid' },
+        stat(labelInfo('Gewinne Aktien', 'verlusttopf'), money(led.stock)),
+        stat(labelInfo('Gewinne Sonstige', 'verlusttopf'), money(led.other), 'ETFs (nach Teilfreistellung), Hebel & Short'),
+        stat(labelInfo('Krypto (unter 1 Jahr)', 'krypto-steuer'), money(led.crypto)),
+        stat(labelInfo('Sparerpauschbetrag', 'sparerpauschbetrag'), `${fmtMoney(cur?.allowanceUsed || 0)} von ${fmtMoney(g.rules.tax.allowance, { decimals: 0 })}`, 'genutzt'),
+        stat('Abgeltungsteuer', fmtMoney(cur?.kap || 0), `${fmtPct(r.kap, { sign: false, decimals: 2 })}`),
+        stat(labelInfo('Solidaritätszuschlag', 'solidaritaetszuschlag'), fmtMoney(cur?.soli || 0)),
+        g.rules.tax.church ? stat(labelInfo('Kirchensteuer', 'kirchensteuer'), fmtMoney(cur?.kist || 0), `${g.rules.tax.church} %`) : null,
+        stat('Krypto-Steuer', fmtMoney(cur?.cryptoTax || 0), cur?.cryptoGain > 0 && cur.cryptoGain < 1000 ? 'Gewinn unter 1.000 € – steuerfrei (Freigrenze)' : `persönlicher Satz ${g.rules.tax.cryptoRate} %`),
+        stat('Gezahlt', el('strong', { text: fmtMoney(g.taxYears?.[y]?.paid || 0) })),
+        led.free > 0.004 ? stat('Steuerfrei (Krypto über 1 Jahr)', fmtMoney(led.free)) : null,
+      ),
+      cur && (cur.carryOut.stock || cur.carryOut.other || cur.carryOut.crypto)
+        ? el('p', { class: 'muted small', text: `Verlustvortrag ins nächste Jahr: ${[cur.carryOut.stock ? `Aktien ${fmtMoney(cur.carryOut.stock)}` : '', cur.carryOut.other ? `Sonstige ${fmtMoney(cur.carryOut.other)}` : '', cur.carryOut.crypto ? `Krypto ${fmtMoney(cur.carryOut.crypto)}` : ''].filter(Boolean).join(' · ')}` })
+        : null,
+      on && taxNow != null && !v.missing.length
+        ? el('p', { class: 'tax-now' }, el('span', { text: taxNow > 0.004 ? `Verkaufst du jetzt alles, fielen etwa ${fmtMoney(taxNow)} Steuer an.` : taxNow < -0.004 ? `Verkaufst du jetzt alles, bekämst du etwa ${fmtMoney(-taxNow)} Steuer zurück.` : 'Verkaufst du jetzt alles, fiele keine weitere Steuer an.' }),
+          el('span', { class: 'muted', text: ` Vermögen nach Steuern: ${fmtMoney(v.total - taxNow)}` }))
+        : null,
+      years.filter((x) => x !== y).length
+        ? el('details', { class: 'tax-years' }, el('summary', { text: 'Frühere Jahre' }),
+          el('ul', { class: 'plain-list' }, years.filter((x) => x !== y).reverse().map((x) => el('li', { class: 'small', text: `${x}: gezahlt ${fmtMoney(g.taxYears[x].paid || 0)} · Gewinne Aktien ${fmtMoney(g.taxYears[x].stock)}, Sonstige ${fmtMoney(g.taxYears[x].other)}, Krypto ${fmtMoney(g.taxYears[x].crypto)}` }))))
+        : null,
+      el('p', { class: 'muted small', text: 'Vereinfacht nach deutschem Recht: Dollar-Beträge zählen 1:1 wie Euro, keine Vorabpauschale und keine Dividenden. Die Steuer wird bei jedem Verkauf sofort abgezogen bzw. erstattet – wie bei einer deutschen Bank.' }),
+    );
   }
 
   // ---------- Vergleich mit Indizes ----------
@@ -196,18 +304,12 @@ export function render(root) {
     summary,
     histCard,
     posList,
-    el('div', { class: 'pro-grid' }, kpiCard, el('div', { class: 'stack-col' }, typeCard, cmp.node)),
+    levList,
+    el('div', { class: 'pro-grid' }, el('div', { class: 'stack-col' }, typeCard, taxCard), el('div', { class: 'stack-col' }, kpiCard, cmp.node)),
   ];
 
   // ---------- Pro-Bereich ----------
-  let allocCard = null;
-  let allocRing = null;
-  const allocEmpty = el('p', { class: 'muted', text: 'Noch alles in Bargeld. Sobald du kaufst, siehst du hier die Aufteilung.' });
   if (pro) {
-    allocRing = allocationRing({ label: 'Aufteilung nach Werten', centerTitle: 'Gesamtvermögen' });
-    allocCard = el('section', { class: 'card ring-card' },
-      el('h2', { class: 'card-title' }, labelInfo('Aufteilung nach Werten', 'aufteilung')),
-      allocRing.node, allocEmpty);
     const orders = openOrders(g);
     const ordersCard = el('section', { class: 'card' },
       el('h2', { class: 'card-title' }, labelInfo('Offene Orders', 'order')),
@@ -220,33 +322,9 @@ export function render(root) {
       addKids(ordersCard, el('h3', { class: 'small-title', text: 'Nicht ausgeführt' }),
         el('ul', { class: 'plain-list' }, closed.map((o) => el('li', { class: 'muted small', text: `${displaySym(o.sym)}: ${o.error || 'Fehler'} (${fmtStamp(o.closedAt, { seconds: false })})` }))));
     }
-    sections.push(el('div', { class: 'pro-grid' }, allocCard, ordersCard), transactionsCard(g));
+    sections.push(ordersCard);
   }
-
-  function renderAlloc(v) {
-    if (!allocCard) return;
-    const held = Object.entries(g.positions).map(([sym, p]) => ({ sym, p, value: p.qty * (api.getQuote(sym)?.price ?? p.cost / p.qty) }))
-      .sort((a, b) => b.value - a.value);
-    const named = held.slice(0, held.length > SLOT_COUNT ? SLOT_COUNT - 1 : SLOT_COUNT);
-    const rest = held.slice(named.length);
-    // Farben folgen dem Wert (nicht dem Rang): jeder Wert behält seinen Farbplatz
-    const used = new Set(named.map((h) => g.colorSlots[h.sym]).filter((s) => s >= 1 && s <= SLOT_COUNT));
-    const taken = new Set();
-    for (const h of named) {
-      let slot = g.colorSlots[h.sym];
-      if (!(slot >= 1 && slot <= SLOT_COUNT) || taken.has(slot)) {
-        slot = [1, 2, 3, 4, 5, 6].find((s) => !taken.has(s) && !used.has(s)) || [1, 2, 3, 4, 5, 6].find((s) => !taken.has(s));
-        g.colorSlots[h.sym] = slot;
-      }
-      taken.add(slot);
-    }
-    const parts = named.map((h) => ({ name: displaySym(h.sym), sub: h.p.name, value: h.value, color: `var(--series-${g.colorSlots[h.sym]})` }));
-    if (rest.length) parts.push({ name: 'Weitere', sub: `${rest.length} Werte`, value: rest.reduce((s, h) => s + h.value, 0), color: 'var(--series-7)' });
-    parts.push({ name: 'Bargeld', sub: '', value: v.cash, color: 'var(--neutral-fill)' });
-    allocRing.node.hidden = !held.length;
-    allocEmpty.hidden = !!held.length;
-    allocRing.update(parts);
-  }
+  sections.push(transactionsCard(g, { limit: pro ? 20 : 10 }));
 
   addKids(root, ...sections);
 
@@ -256,7 +334,7 @@ export function render(root) {
     renderHist(v);
     renderKpis(v);
     renderTypeAlloc(v);
-    renderAlloc(v);
+    renderTax(v);
     cmp.update();
   }
   renderAll();
@@ -421,23 +499,43 @@ function comparisonCard(g) {
   return { node, update, destroy: () => chart.destroy() };
 }
 
-function transactionsCard(g) {
-  const list = g.transactions.slice().reverse();
-  let shown = 20;
+// Verlauf aller Buchungen: Käufe, Verkäufe, Hebel/Short, Aufladungen durch den Verfasser – mit Steuer
+function transactionsCard(g, { limit = 20 } = {}) {
+  const list = [
+    ...g.transactions.map((t) => ({ ...t, kindOf: 'tx' })),
+    ...(g.deposits || []).map((d) => ({ ...d, kindOf: 'deposit' })),
+  ].sort((a, b) => b.t - a.t);
+  let shown = limit;
   const box = el('div', { class: 'tx-list' });
   const more = el('button', { class: 'btn btn-secondary btn-small', type: 'button' }, 'Mehr anzeigen');
-  function render() {
-    setKids(box, ...list.slice(0, shown).map((t) => el('div', { class: 'tx' },
-      el('span', { class: `badge badge-${t.side}`, text: t.side === 'buy' ? 'Kauf' : 'Verkauf' }),
+  const kindText = (t) => (t.kind === 'limit' ? ' · Limit' : t.kind === 'stop' ? ' · Stop-Loss' : t.kind === 'liquidation' ? ' · automatisch geschlossen' : t.reason === 'queued' ? ' · vorgemerkt' : '');
+  function row(t) {
+    if (t.kindOf === 'deposit') {
+      return el('div', { class: 'tx tx-deposit' },
+        el('span', { class: 'badge badge-deposit', text: 'Aufladung' }),
+        el('div', { class: 'tx-main' }, el('div', {}, el('strong', { text: 'Aufladung durch Verfasser' })), el('div', { class: 'muted small', text: `${fmtDateTime(t.t)} Uhr · zählt nicht als Gewinn` })),
+        el('div', { class: 'tx-end r' }, el('div', { class: 'num tone-up', text: `+${fmtMoney(t.amount)}` })));
+    }
+    const lev = t.side === 'open' || t.side === 'close';
+    const badge = lev
+      ? el('span', { class: `badge badge-${t.dir}`, text: `${t.side === 'open' ? '' : '✕ '}${t.dir === 'short' ? 'Short' : 'Long'} ${t.lev}×` })
+      : el('span', { class: `badge badge-${t.side}`, text: t.side === 'buy' ? 'Kauf' : 'Verkauf' });
+    const cash = t.side === 'buy' ? -t.total : t.side === 'open' ? -t.total : t.total;
+    return el('div', { class: 'tx' },
+      badge,
       el('div', { class: 'tx-main' },
-        el('div', {}, el('strong', { text: displaySym(t.sym) }), el('span', { class: 'muted', text: ` · ${qtyText(t.sym, t.qty)} zu ${fmtPrice(t.price)}` })),
-        el('div', { class: 'muted small', text: `${fmtDateTime(t.t)} Uhr${t.kind !== 'market' ? ` · ${t.kind === 'limit' ? 'Limit' : 'Stop-Loss'}` : ''}${t.fee ? ` · Gebühr ${fmtMoney(t.fee)}` : ''}` }),
+        el('div', {}, el('strong', { text: displaySym(t.sym) }), el('span', { class: 'muted', text: ` · ${lev ? `${tradeTitle(t).replace(/^(Short|Long) \d+× /, '')} · ` : ''}${qtyText(t.sym, t.qty)} zu ${fmtPrice(t.price)}` })),
+        el('div', { class: 'muted small', text: `${fmtDateTime(t.t)} Uhr${kindText(t)}${t.fee ? ` · Gebühr ${fmtMoney(t.fee)}` : ''}${t.fin ? ` · Finanzierung ${fmtMoney(t.fin)}` : ''}${t.side === 'open' ? ` · Einsatz ${fmtMoney(t.margin)}` : ''}` }),
       ),
       el('div', { class: 'tx-end r' },
-        el('div', { class: 'num', text: `${t.side === 'buy' ? '−' : '+'}${fmtMoney(t.total)}` }),
+        el('div', { class: 'num', text: `${cash < 0 ? '−' : '+'}${fmtMoney(Math.abs(cash))}` }),
         t.pnl != null ? el('div', { class: `small num tone-${toneOf(t.pnl, 0.005)}`, text: `G/V ${fmtMoney(t.pnl, { sign: true })}` }) : null,
+        t.tax ? el('div', { class: 'small num muted', text: t.tax > 0 ? `Steuer −${fmtMoney(t.tax)}` : `Steuer-Erstattung +${fmtMoney(-t.tax)}` }) : null,
       ),
-    )));
+    );
+  }
+  function render() {
+    setKids(box, ...list.slice(0, shown).map(row));
     more.hidden = list.length <= shown;
   }
   more.addEventListener('click', () => { shown += 30; render(); });
@@ -448,6 +546,9 @@ function transactionsCard(g) {
     list.length ? more : null,
   );
 }
+function money(x) {
+  return el('span', { class: `tone-${toneOf(x, 0.005)}`, text: fmtMoney(x || 0, { sign: true }) });
+}
 
 function kpi(k, v, sub = '') {
   return el('div', { class: 'stat' },
@@ -456,8 +557,8 @@ function kpi(k, v, sub = '') {
     sub ? el('div', { class: 'sub muted small', text: sub }) : null,
   );
 }
-function stat(k, v) {
-  return el('div', { class: 'stat' }, el('div', { class: 'k' }, k), el('div', { class: 'v num' }, v));
+function stat(k, v, sub = '') {
+  return el('div', { class: 'stat' }, el('div', { class: 'k' }, k), el('div', { class: 'v num' }, v), sub ? el('div', { class: 'sub muted small', text: sub }) : null);
 }
 function statBig(k, v) {
   return el('div', { class: 'stat stat-big' }, el('div', { class: 'k' }, k), el('div', { class: 'v num' }, v));

@@ -4,6 +4,7 @@ import { el, icon, fmtMoney, fmtPrice, parseNum, setKids, addKids } from '../uti
 import * as api from '../api.js';
 import { createGame, hasGame, parseImport, replaceGame, recordSnapshot } from '../store.js';
 import { toast } from '../ui.js';
+import { LEXICON } from '../lexicon.js';
 
 const CAPITALS = [1000, 5000, 10000, 25000, 100000];
 
@@ -34,7 +35,7 @@ export function render(root, { done }) {
       el('ul', { class: 'ob-list' },
         el('li', {}, icon('trend'), el('span', { text: 'Echtzeitkurse direkt von der Börse (über Finnhub)' })),
         el('li', {}, icon('lock'), el('span', { text: 'Dein Spielstand bleibt auf diesem Gerät' })),
-        el('li', {}, icon('book'), el('span', { text: 'Erklärungen überall, wo du das „i“ siehst – und ein Lexikon mit 80 Begriffen' })),
+        el('li', {}, icon('book'), el('span', { text: `Erklärungen überall, wo du das „i“ siehst – und ein Lexikon mit ${LEXICON.length} Begriffen` })),
       ),
       el('div', { class: 'ob-actions' },
         el('button', { class: 'btn btn-primary btn-block', type: 'button', onclick: () => show('invite') }, 'Ich habe eine Einladung'),

@@ -6,7 +6,8 @@ import * as market from './market.js';
 import { game, prefs, setPrefs, hasGame } from './store.js';
 import * as trade from './trade.js';
 import { isCrypto, BENCHMARKS } from './symbols.js';
-import { updateQuoteNodes, updateAllMarketPills, toast, marketPill } from './ui.js';
+import { updateQuoteNodes, updateAllMarketPills, toast, marketPill, wantedLogos, refreshLogos } from './ui.js';
+import { lockAuthor } from './author.js';
 import * as home from './views/home.js';
 import * as search from './views/search.js';
 import * as stock from './views/stock.js';
@@ -15,8 +16,9 @@ import * as settings from './views/settings.js';
 import * as onboarding from './views/onboarding.js';
 import * as watchlist from './views/watchlist.js';
 import * as lexicon from './views/lexicon.js';
+import * as sparen from './views/sparen.js';
 
-export const APP_VERSION = '1.2.0';
+export const APP_VERSION = '1.3.0';
 
 const ROUTES = [
   { re: /^#?\/?$/, name: 'home', view: home, nav: 'home' },
@@ -24,6 +26,7 @@ const ROUTES = [
   { re: /^#\/depot$/, name: 'depot', view: depot, nav: 'depot' },
   { re: /^#\/watchlist(?:\/([^/]+))?$/, name: 'watchlist', view: watchlist, nav: 'watchlist' },
   { re: /^#\/lexikon(?:\/([^/]+))?$/, name: 'lexicon', view: lexicon, nav: 'lexicon' },
+  { re: /^#\/sparen$/, name: 'sparen', view: sparen, nav: 'sparen' },
   { re: /^#\/einstellungen$/, name: 'settings', view: settings, nav: 'settings' },
   { re: /^#\/aktie\/([^/]+)$/, name: 'stock', view: stock, nav: null },
 ];
@@ -95,6 +98,8 @@ function route({ keepScroll = false } = {}) {
 
 function mount(r, keepScroll) {
   const y = window.scrollY;
+  // Verfasser-Bereich: nach dem Verlassen der Einstellungen wieder gesperrt
+  if (current?.name === 'settings' && r.name !== 'settings') lockAuthor();
   try { current?.inst?.destroy?.(); } catch (e) { console.error(e); }
   const frag = el('div', { class: `view view-${r.name}` });
   const ctx = {
@@ -118,7 +123,7 @@ function mount(r, keepScroll) {
   observeView();
   if (keepScroll) window.scrollTo(0, y);
   else window.scrollTo(0, 0);
-  const titles = { home: 'Übersicht', search: 'Suchen', depot: 'Depot', watchlist: 'Watchlist', lexicon: 'Lexikon', settings: 'Einstellungen', onboarding: 'Willkommen' };
+  const titles = { home: 'Übersicht', search: 'Suchen', depot: 'Depot', watchlist: 'Watchlist', lexicon: 'Lexikon', sparen: 'ETF & Sparplan', settings: 'Einstellungen', onboarding: 'Willkommen' };
   document.title = r.name === 'stock' ? `${decodeURIComponent(r.params[0] || '')} · Börsenspiel` : `${titles[r.name] || ''} · Börsenspiel`;
   scheduleTick();
 }
@@ -144,6 +149,7 @@ window.addEventListener('hashchange', () => route());
 
 // ---------------- Kurse aktualisieren (nur Sichtbares, Limit beachten) ----------------
 let tickTimer = null;
+const logoTried = new Set();
 function scheduleTick() {
   clearTimeout(tickTimer);
   tickTimer = setTimeout(tick, 60);
@@ -170,6 +176,8 @@ function tick() {
   if (game) {
     for (const sym of Object.keys(game.positions)) add(sym, 20, open(sym) ? (liveOk ? 90e3 : 60e3) : 15 * 60e3);
     for (const o of trade.openOrders(game)) add(o.sym, 25, open(o.sym) ? (liveOk ? 45e3 : 20e3) : 15 * 60e3);
+    // Hebel/Short: für Warnung und automatische Schließung regelmäßig frische Kurse
+    for (const p of game.lev || []) add(p.sym, 26, open(p.sym) ? (liveOk ? 30e3 : api.fhViaServer() ? 8e3 : 15e3) : 15 * 60e3);
     add('SPY', 10, regular ? 120e3 : 15 * 60e3);
     // Vergleichswerte fürs Depot (S&P 500, Nasdaq-100 …): etwa alle 5 Minuten für den Verlauf
     for (const { sym } of BENCHMARKS) add(sym, 5, open(sym) ? 4.5 * 60e3 : 15 * 60e3, false);
@@ -194,11 +202,17 @@ function tick() {
   }
   api.refreshMarketStatus();
   api.refreshHolidays();
-  // Logos für Depot-Werte einmal laden (niedrige Priorität)
-  if (game) {
-    for (const [sym, p] of Object.entries(game.positions)) {
-      if (p.type === 'stock' && !isCrypto(sym) && !api.getProfile(sym)) api.fetchProfile(sym, { priority: 1 }).catch(() => {});
-    }
+  // Firmenlogos: zuerst Depot-Werte, dann sichtbare Aktien – höchstens 2 neue Abrufe pro Takt (niedrige Priorität)
+  const logoSyms = new Set();
+  if (game) for (const [sym, p] of Object.entries(game.positions)) if (p.type === 'stock' && !isCrypto(sym)) logoSyms.add(sym);
+  for (const sym of wantedLogos()) logoSyms.add(sym);
+  let logoCount = 0;
+  for (const sym of logoSyms) {
+    if (logoCount >= 2) break;
+    if (api.getProfile(sym) || logoTried.has(sym)) continue;
+    logoTried.add(sym);
+    logoCount++;
+    api.fetchProfile(sym, { priority: 1 }).then(() => refreshLogos(sym)).catch(() => setTimeout(() => logoTried.delete(sym), 5 * 60e3));
   }
   trade.snapshot();
 }
@@ -238,7 +252,7 @@ function renderBanner() {
 // ---------------- Ereignisse ----------------
 on('quotes', (syms) => {
   updateQuoteNodes(syms);
-  for (const s of syms) trade.checkOrders(s);
+  for (const s of syms) { trade.checkOrders(s); trade.checkLev(s); }
   try { current?.inst?.onQuotes?.(syms); } catch (e) { console.error(e); }
 });
 on('game', (d) => {
@@ -254,10 +268,11 @@ on('prefs', () => {
   document.body.classList.toggle('is-pro', !!prefs.pro);
 });
 on('apistatus', () => renderBanner());
-on('toast', (t) => toast(t.text, t.tone));
+on('toast', (t) => toast(t.text, t.tone, t.ms ?? (t.text.length > 90 ? 8000 : undefined)));
 on('keys', () => { if (current?.name !== 'onboarding') rerender(); });
 
 window.addEventListener('online', () => { renderBanner(); scheduleTick(); });
+window.addEventListener('pagehide', () => lockAuthor());
 window.addEventListener('offline', () => { renderBanner(); api.live.stop(); });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) api.live.stop();

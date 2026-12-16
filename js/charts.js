@@ -26,6 +26,8 @@ function niceStep(span, count) {
     fmtTime: (t) => string,    // Tooltip
     fmtTick: (t) => string,    // X-Achse
     area: true|false,
+    markers: [{ t, v, shape: 'up'|'down'|'plus', color: '--var', title, lines: [string] }] (optional, z. B. Käufe/Verkäufe),
+    refLines: [{ v, label, short, color: '--var' }] (optional, z. B. Ø-Kaufkurs; weit entfernt → Hinweis am Rand),
   }
 */
 export class LineChart {
@@ -87,6 +89,28 @@ export class LineChart {
     c.addEventListener('pointerdown', move);
     c.addEventListener('pointerleave', () => this.setHover(null));
     c.addEventListener('pointercancel', () => this.setHover(null));
+    // Finger: Waagerechtes Ziehen bewegt nur das Fadenkreuz (die Seite scrollt dabei nicht mit),
+    // senkrechtes Ziehen scrollt die Seite wie gewohnt.
+    let touch = null;
+    c.addEventListener('touchstart', (e) => {
+      const p = e.touches[0];
+      touch = e.touches.length === 1 && p ? { x: p.clientX, y: p.clientY, mode: null } : null;
+    }, { passive: true });
+    c.addEventListener('touchmove', (e) => {
+      const p = e.touches[0];
+      if (!touch || !p) return;
+      if (!touch.mode) {
+        const dx = Math.abs(p.clientX - touch.x);
+        const dy = Math.abs(p.clientY - touch.y);
+        if (dx < 5 && dy < 5) return;
+        touch.mode = dx >= dy ? 'scrub' : 'scroll';
+        if (touch.mode === 'scroll') this.setHover(null);
+      }
+      if (touch.mode === 'scrub' && e.cancelable) e.preventDefault();
+    }, { passive: false });
+    const endTouch = () => { touch = null; };
+    c.addEventListener('touchend', endTouch, { passive: true });
+    c.addEventListener('touchcancel', endTouch, { passive: true });
     c.addEventListener('blur', () => this.setHover(null));
     c.addEventListener('keydown', (e) => {
       if (!this.geom) return;
@@ -156,11 +180,26 @@ export class LineChart {
     const axes = this.opts.axes;
     let fmtAxis = d.fmtAxis || d.fmtValue || ((v) => fmtMoney(v));
 
+    const pts0 = d.series[0].points;
+    const n = pts0.length;
+    // Markierungen (z. B. Käufe) nur im sichtbaren Zeitraum
+    const avgDt = n > 1 ? (pts0[n - 1].t - pts0[0].t) / (n - 1) : 0;
+    const tLo = d.xMode === 'index' ? pts0[0].t : (d.xDomain ? d.xDomain[0] : pts0[0].t);
+    const tHi = d.xMode === 'index' ? pts0[n - 1].t + avgDt : (d.xDomain ? d.xDomain[1] : pts0[n - 1].t);
+    const marks = (d.markers || []).filter((m) => Number.isFinite(m.v) && m.t >= tLo && m.t <= tHi);
+
     // Wertebereich
     let min = Infinity;
     let max = -Infinity;
     for (const s of d.series) for (const p of s.points) { if (p.v < min) min = p.v; if (p.v > max) max = p.v; }
+    for (const m of marks) { if (m.v < min) min = m.v; if (m.v > max) max = m.v; }
     if (d.baseline && Number.isFinite(d.baseline.v)) { min = Math.min(min, d.baseline.v); max = Math.max(max, d.baseline.v); }
+    // Referenzlinien in der Nähe mit anzeigen, weit entfernte nur als Hinweis am Rand
+    const dataSpan = Math.max(max - min, Math.abs(max) * 0.002, 1e-9);
+    const refs = (d.refLines || []).filter((r) => Number.isFinite(r.v) && r.v > 0);
+    for (const r of refs) {
+      if (r.v >= min - dataSpan * 0.4 && r.v <= max + dataSpan * 0.4) { min = Math.min(min, r.v); max = Math.max(max, r.v); }
+    }
     if (min === max) { const pad = Math.abs(min) * 0.01 || 1; min -= pad; max += pad; }
     const span = max - min;
     min -= span * 0.08;
@@ -180,14 +219,28 @@ export class LineChart {
     const pb = axes ? 22 : 8;
     const pw = Math.max(10, w - pl - pr);
     const ph = Math.max(10, h - pt - pb);
-    const pts0 = d.series[0].points;
-    const n = pts0.length;
     const x0 = d.xDomain ? d.xDomain[0] : pts0[0].t;
     const x1 = d.xDomain ? d.xDomain[1] : pts0[n - 1].t;
     const xOf = (p, i) => (d.xMode === 'index'
       ? pl + (n <= 1 ? pw / 2 : (i / (n - 1)) * pw)
       : pl + (x1 === x0 ? pw / 2 : ((p.t - x0) / (x1 - x0)) * pw));
     const yOf = (v) => pt + (1 - (v - min) / (max - min)) * ph;
+    // Zeit → x (im Index-Modus zwischen den Punkten interpoliert)
+    const xOfT = (t) => {
+      if (d.xMode !== 'index') return xOf({ t }, 0);
+      if (n <= 1) return pl + pw / 2;
+      if (t <= pts0[0].t) return pl;
+      if (t >= pts0[n - 1].t) return pl + pw;
+      let lo = 0;
+      let hi = n - 1;
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if (pts0[mid].t <= t) lo = mid;
+        else hi = mid;
+      }
+      const span = pts0[hi].t - pts0[lo].t;
+      return pl + ((lo + (span > 0 ? (t - pts0[lo].t) / span : 0)) / (n - 1)) * pw;
+    };
     this.geom = { pl, pw, pt, ph, x0, x1, n, xOf, yOf, min, max, w, h, pts: pts0, xMode: d.xMode };
 
     // Gitter + Y-Achse (rechts)
@@ -252,6 +305,53 @@ export class LineChart {
       }
     }
 
+    // Referenzlinien (z. B. Ø-Kaufkurs, Liquidationskurs). Beschriftungen dürfen sich nicht überdecken:
+    // erst über der Linie versuchen, dann darunter, sonst rechts neben die störende Beschriftung rücken.
+    const boxes = [];
+    const place = (text, ys) => {
+      const w = ctx.measureText(text).width + 10;
+      let x = pl + 4;
+      for (let tries = 0; tries < 6; tries++) {
+        for (const y of ys) {
+          if (y < pt - 2 || y + 16 > pt + ph + 2) continue;
+          const hit = boxes.find((b) => x < b.x + b.w + 4 && b.x < x + w + 4 && y < b.y + 16 && b.y < y + 16);
+          if (!hit) { boxes.push({ x, y, w }); return { x, y }; }
+        }
+        const blockers = boxes.filter((b) => ys.some((y) => y < b.y + 16 && b.y < y + 16));
+        x = Math.max(x, ...blockers.map((b) => b.x + b.w + 6));
+        if (x + w > pl + pw) break;
+      }
+      const y = ys.find((v) => v >= pt - 2 && v + 16 <= pt + ph + 2) ?? ys[0];
+      boxes.push({ x: pl + 4, y, w });
+      return { x: pl + 4, y };
+    };
+    for (const r of refs) {
+      const color = r.color?.startsWith('--') ? cssVar(this.wrap, r.color, '#7a5af8') : r.color || '#7a5af8';
+      const inside = r.v >= min && r.v <= max;
+      ctx.save();
+      ctx.font = '600 11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
+      if (inside) {
+        const y = Math.round(yOf(r.v)) + 0.5;
+        ctx.setLineDash([5, 4]);
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(pl, y);
+        ctx.lineTo(pl + pw, y);
+        ctx.stroke();
+        if (r.label) {
+          const at = place(r.label, y < pt + 16 ? [y + 3, y - 17] : [y - 17, y + 3]);
+          pill(ctx, r.label, at.x, at.y, color, col.surface);
+        }
+      } else if (r.short || r.label) {
+        const above = r.v > max;
+        const text = `${above ? '▲' : '▼'} ${r.short || r.label}`;
+        const at = place(text, above ? [pt + 1, pt + 19] : [pt + ph - 17, pt + ph - 35]);
+        pill(ctx, text, at.x, at.y, color, col.surface);
+      }
+      ctx.restore();
+    }
+
     // Linien
     const single = d.series.length === 1;
     d.series.forEach((s) => {
@@ -294,6 +394,45 @@ export class LineChart {
       dot(ctx, xOf(s.points[li], li), yOf(s.points[li].v), color, col.surface);
     });
 
+    // Käufe/Verkäufe: Punkt am Kurs + Dreieck (▲ grün = Kauf, ▼ rot = Verkauf)
+    const mx = marks.map((m) => ({ m, x: xOfT(m.t), y: yOf(m.v) }));
+    for (const { m, x, y } of mx) {
+      const color = m.color?.startsWith('--') ? cssVar(this.wrap, m.color, '#138a36') : m.color || '#138a36';
+      ctx.save();
+      ctx.fillStyle = color;
+      ctx.strokeStyle = col.surface;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      if (m.shape === 'plus') {
+        ctx.arc(x, y, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(x - 3.5, y); ctx.lineTo(x + 3.5, y);
+        ctx.moveTo(x, y - 3.5); ctx.lineTo(x, y + 3.5);
+        ctx.stroke();
+      } else {
+        const dn = m.shape === 'down';
+        const tip = dn ? y - 6 : y + 6;
+        const base = dn ? y - 16 : y + 16;
+        ctx.moveTo(x, tip);
+        ctx.lineTo(x - 6, base);
+        ctx.lineTo(x + 6, base);
+        ctx.closePath();
+        ctx.stroke();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    this.marksX = mx;
+
     // Fadenkreuz + Tooltip
     if (this.hover != null && this.hover < n) {
       const i = this.hover;
@@ -314,17 +453,28 @@ export class LineChart {
         dot(ctx, xOf(p, j), yOf(p.v), colorOf(s), col.surface);
         rows.push({ s, p, color: colorOf(s) });
       }
-      this.renderTip(rows, pts0[i], x, w);
+      // Markierungen in der Nähe des Fadenkreuzes (±12 px) im Tooltip zeigen
+      const near = mx.filter((q) => Math.abs(q.x - x) <= 12).sort((a, b) => Math.abs(a.x - x) - Math.abs(b.x - x));
+      this.renderTip(rows, pts0[i], x, w, near.map((q) => q.m));
     } else {
       this.tip.hidden = true;
+      this.tipSide = null;
+      this.tipW = 0;
+      this.tip.style.minWidth = '';
     }
     this.opts.onDraw?.(this.geom);
   }
 
-  renderTip(rows, p0, x, w) {
+  renderTip(rows, p0, x, w, marks = []) {
     const d = this.data;
     const fmtV = d.fmtValue || ((v) => fmtMoney(v));
     setKids(this.tip);
+    for (const m of marks.slice(0, 3)) {
+      addKids(this.tip, el('div', { class: 'tip-mark' },
+        el('div', { class: 'tip-mark-title' }, el('span', { class: `tip-mark-dot shape-${m.shape || 'up'}`, style: { background: m.color?.startsWith('--') ? `var(${m.color})` : m.color } }), el('strong', { text: m.title || '' })),
+        ...(m.lines || []).map((l) => el('div', { class: 'tip-mark-line', text: l }))));
+    }
+    if (marks.length > 3) addKids(this.tip, el('div', { class: 'tip-extra', text: `+ ${marks.length - 3} weitere` }));
     for (const r of rows) {
       const row = el('div', { class: 'tip-row' });
       if (rows.length > 1) addKids(row, el('span', { class: 'tip-key', style: { background: r.color } }));
@@ -338,10 +488,19 @@ export class LineChart {
     }
     if (d.fmtTime) addKids(this.tip, el('div', { class: 'tip-time', text: d.fmtTime(p0.t) }));
     this.tip.hidden = false;
-    const tw = this.tip.offsetWidth;
-    let left = x + 12;
-    if (left + tw > w - 4) left = x - tw - 12;
-    this.tip.style.left = `${Math.max(4, left)}px`;
+    // Breite merken, solange das Fadenkreuz aktiv ist: Der Kasten wird nur breiter, nie schmaler –
+    // so springt er beim Hin- und Herschieben nicht hin und her.
+    const tw = Math.max(this.tip.offsetWidth, this.tipW || 0);
+    this.tipW = tw;
+    this.tip.style.minWidth = `${tw}px`;
+    // Seite nur wechseln, wenn es rechts wirklich nicht mehr passt, und erst deutlich weiter links
+    // zurück (Puffer von 48 px) – sonst flackert der Kasten an der Grenze von einer Seite zur anderen.
+    let side = this.tipSide || 'right';
+    if (side === 'right' && x + 12 + tw > w - 4) side = 'left';
+    else if (side === 'left' && x + 12 + tw <= w - 52) side = 'right';
+    this.tipSide = side;
+    const left = side === 'right' ? x + 12 : x - tw - 12;
+    this.tip.style.transform = `translateX(${Math.round(Math.max(4, Math.min(w - tw - 4, left)))}px)`;
   }
 }
 
@@ -393,6 +552,26 @@ function nearestByTime(pts, t) {
     if (dd < bd) { bd = dd; best = i; }
   }
   return best;
+}
+
+// Beschriftung mit Hintergrund (für Referenzlinien)
+function pill(ctx, text, x, y, color, surface) {
+  const w = ctx.measureText(text).width + 10;
+  ctx.setLineDash([]);
+  ctx.fillStyle = surface;
+  ctx.globalAlpha = 0.92;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x, y, w, 16, 5);
+  else ctx.rect(x, y, w, 16);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = color;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x + 5, y + 8.5);
 }
 
 function dot(ctx, x, y, color, ring) {
@@ -553,3 +732,192 @@ export function allocationRing({ fmt = (v) => fmtMoney(v), label = 'Aufteilung',
   }
   return { node, update };
 }
+
+// ---------------- Ring in zwei Ebenen (Sunburst) ----------------
+// Innen die Kategorien (Aktien, ETFs, Krypto, Hebel & Short, Bargeld), außen jede Kategorie aufgeteilt
+// nach einzelnen Positionen. Überfahren bzw. Antippen eines Abschnitts oder einer Legendenzeile zeigt
+// Name, Betrag und Anteil in der Mitte; erneutes Antippen löst die Auswahl.
+// groups: [{ id, name, color, children: [{ id, name, sub, value, color? }] }] – Wert der Gruppe = Summe der Kinder.
+
+// Pfad eines Ringabschnitts (Winkel im Bogenmaß, 0 = oben, im Uhrzeigersinn)
+export function arcPath(cx, cy, r0, r1, a0, a1) {
+  const f = (v) => +v.toFixed(2);
+  if (a1 - a0 >= 2 * Math.PI - 1e-6) {
+    return `M${f(cx - r1)} ${f(cy)}a${f(r1)} ${f(r1)} 0 1 0 ${f(2 * r1)} 0a${f(r1)} ${f(r1)} 0 1 0 ${f(-2 * r1)} 0Z`
+      + `M${f(cx - r0)} ${f(cy)}a${f(r0)} ${f(r0)} 0 1 1 ${f(2 * r0)} 0a${f(r0)} ${f(r0)} 0 1 1 ${f(-2 * r0)} 0Z`;
+  }
+  const p = (r, a) => `${f(cx + r * Math.sin(a))} ${f(cy - r * Math.cos(a))}`;
+  const large = a1 - a0 > Math.PI ? 1 : 0;
+  return `M${p(r1, a0)}A${f(r1)} ${f(r1)} 0 ${large} 1 ${p(r1, a1)}L${p(r0, a1)}A${f(r0)} ${f(r0)} 0 ${large} 0 ${p(r0, a0)}Z`;
+}
+
+// Winkel für Gruppen und Kinder: anteilig, sehr kleine Anteile bleiben sichtbar.
+export function sunburstLayout(groups, { minIn = 0.07, minOut = 0.05 } = {}) {
+  const gs = groups.map((g) => ({ ...g, value: g.children.reduce((s, c) => s + c.value, 0) })).filter((g) => g.value > 0);
+  const total = gs.reduce((s, g) => s + g.value, 0);
+  const spans = ringLengths(gs.map((g) => g.value), 2 * Math.PI, minIn);
+  let a = 0;
+  return {
+    total,
+    groups: gs.map((g, i) => {
+      const a0 = a;
+      const a1 = a + spans[i];
+      a = a1;
+      const cs = ringLengths(g.children.map((c) => c.value), a1 - a0, Math.min(minOut, (a1 - a0) / Math.max(1, g.children.length)));
+      let b = a0;
+      return {
+        ...g, a0, a1,
+        children: g.children.map((c, j) => {
+          const c0 = b;
+          b += cs[j];
+          return { ...c, a0: c0, a1: b };
+        }),
+      };
+    }),
+  };
+}
+
+export function sunburst({ fmt = (v) => fmtMoney(v), label = 'Aufteilung', centerTitle = 'Gesamt', size = 224, inner = 26, outer = 17, ringGap = 3, legendChildren = true } = {}) {
+  const c0 = size / 2;
+  const rO1 = size / 2 - 1;
+  const rO0 = rO1 - outer;
+  const rI1 = rO0 - ringGap;
+  const rI0 = rI1 - inner;
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${size} ${size}`);
+  svg.setAttribute('class', 'ring-svg');
+  svg.setAttribute('aria-hidden', 'true');
+  const gIn = document.createElementNS(SVG_NS, 'g');
+  const gOut = document.createElementNS(SVG_NS, 'g');
+  svg.append(gIn, gOut);
+  const cName = el('div', { class: 'ring-name' });
+  const cVal = el('div', { class: 'ring-val num' });
+  const cPct = el('div', { class: 'ring-pct num' });
+  const cSub = el('div', { class: 'ring-sub' });
+  const inset = Math.round(size / 2 - rI0 + 6);
+  const wrap = el('div', { class: 'ring-wrap', role: 'img', style: { width: `${size}px`, height: `${size}px` } },
+    svg, el('div', { class: 'ring-center', style: { inset: `${inset}px` } }, cName, cVal, cPct, cSub));
+  const legend = el('ul', { class: 'sb-legend' });
+  const node = el('div', { class: 'ring-layout sunburst' }, wrap, legend);
+  let lay = { total: 0, groups: [] };
+  let active = null; // id einer Gruppe oder eines Kindes
+  let pinned = false;
+  let keys = '';
+  const pct = (v) => fmtPct(lay.total ? v / lay.total : 0, { sign: false, decimals: 1 });
+
+  function find(id) {
+    for (const g of lay.groups) {
+      if (g.id === id) return { g, c: null };
+      const c = g.children.find((x) => x.id === id);
+      if (c) return { g, c };
+    }
+    return null;
+  }
+  function show() {
+    const hit = active ? find(active) : null;
+    if (!hit) active = null;
+    const item = hit ? hit.c || hit.g : null;
+    cName.textContent = item ? item.name : centerTitle;
+    cVal.textContent = fmt(item ? item.value : lay.total);
+    cPct.textContent = item ? pct(item.value) : '';
+    cSub.textContent = hit?.c && hit.g.children.length > 1 ? `${fmtPct(hit.c.value / hit.g.value, { sign: false, decimals: 0 })} von ${hit.g.name}` : '';
+    node.classList.toggle('has-active', !!hit);
+    for (const n of node.querySelectorAll('[data-id]')) {
+      const id = n.dataset.id;
+      const on = !!hit && (id === active || (hit.c ? id === hit.g.id : n.dataset.group === hit.g.id));
+      n.classList.toggle('is-active', on);
+    }
+  }
+  const hover = (id) => { if (!pinned) { active = id; show(); } };
+  const toggle = (id) => {
+    if (pinned && active === id) { pinned = false; active = null; } else { pinned = true; active = id; }
+    show();
+  };
+  function bind(n, id) {
+    n.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') hover(id); });
+    n.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') hover(null); });
+    n.addEventListener('click', () => toggle(id));
+  }
+  function seg(group, id, gid) {
+    const p = document.createElementNS(SVG_NS, 'path');
+    p.setAttribute('class', 'ring-seg');
+    p.dataset.id = id;
+    if (gid) p.dataset.group = gid;
+    bind(p, id);
+    group.append(p);
+    return p;
+  }
+  function legendRow(item, cls, gid) {
+    const li = el('li', {
+      class: cls, tabindex: '0', dataset: gid ? { id: item.id, group: gid } : { id: item.id },
+      onfocus: () => hover(item.id), onblur: () => hover(null),
+      onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(item.id); } },
+    },
+    el('span', { class: 'swatch' }),
+    el('span', { class: 'lg-name' }, el('strong', { class: 'lg-title' }), el('span', { class: 'muted lg-sub' })),
+    el('span', { class: 'lg-val num' }),
+    el('span', { class: 'lg-pct num' }));
+    bind(li, item.id);
+    return li;
+  }
+  function build() {
+    gIn.replaceChildren();
+    gOut.replaceChildren();
+    const rows = [];
+    for (const g of lay.groups) {
+      seg(gIn, g.id);
+      for (const c of g.children) seg(gOut, c.id, g.id);
+      rows.push(legendRow(g, 'sb-group'));
+      if (legendChildren && (g.children.length > 1 || g.children[0]?.name !== g.name)) for (const c of g.children) rows.push(legendRow(c, 'sb-child', g.id));
+    }
+    setKids(legend, ...rows);
+  }
+  const colorOf = (g, c, j) => c.color || (j === 0 ? g.color : `color-mix(in oklab, ${g.color} ${TINTS[j % TINTS.length]}%, white)`);
+  function update(groups) {
+    lay = sunburstLayout((groups || []).map((g) => ({ ...g, children: (g.children || []).filter((c) => c.value > 0) })));
+    const k = lay.groups.map((g) => `${g.id}:${g.children.map((c) => c.id).join(',')}`).join('|');
+    if (k !== keys) { keys = k; build(); }
+    const gapIn = lay.groups.length > 1 ? 2.5 / rI1 : 0;
+    const segsIn = gIn.children;
+    const segsOut = gOut.children;
+    let oi = 0;
+    lay.groups.forEach((g, i) => {
+      const p = segsIn[i];
+      const a0 = g.a0 + gapIn / 2;
+      const a1 = Math.max(a0 + 0.004, g.a1 - gapIn / 2);
+      p.setAttribute('d', arcPath(c0, c0, rI0, rI1, a0, a1));
+      p.style.fill = g.color;
+      const gapOut = lay.groups.length + g.children.length > 2 ? 2 / rO1 : 0;
+      g.children.forEach((c, j) => {
+        const q = segsOut[oi++];
+        const b0 = c.a0 + gapOut / 2;
+        const b1 = Math.max(b0 + 0.004, c.a1 - gapOut / 2);
+        q.setAttribute('d', arcPath(c0, c0, rO0, rO1, b0, b1));
+        q.style.fill = colorOf(g, c, j);
+      });
+    });
+    for (const li of legend.children) {
+      const hit = find(li.dataset.id);
+      if (!hit) continue;
+      const item = hit.c || hit.g;
+      const j = hit.c ? hit.g.children.indexOf(hit.c) : -1;
+      li.querySelector('.swatch').style.background = hit.c ? colorOf(hit.g, hit.c, j) : hit.g.color;
+      li.querySelector('.lg-title').textContent = item.name;
+      li.querySelector('.lg-sub').textContent = item.sub || '';
+      li.querySelector('.lg-val').textContent = fmt(item.value);
+      li.querySelector('.lg-pct').textContent = pct(item.value);
+      li.setAttribute('aria-label', `${item.name}: ${fmt(item.value)}, ${pct(item.value)}`);
+    }
+    wrap.setAttribute('aria-label', `${label}: ${lay.groups.map((g) => `${g.name} ${pct(g.value)}${g.children.length > 1 ? ` (${g.children.map((c) => `${c.name} ${pct(c.value)}`).join(', ')})` : ''}`).join('; ')}`);
+    show();
+  }
+  return { node, update };
+}
+// Abstufungen der Kategoriefarbe für die einzelnen Positionen (abwechselnd kräftig/hell)
+const TINTS = [100, 64, 84, 48, 92, 56, 76, 40];
+// Farbe einer Position innerhalb ihrer Kategorie (Stufe 0 = volle Kategoriefarbe)
+export function tint(color, slot) {
+  const pct = TINTS[((slot % TINTS.length) + TINTS.length) % TINTS.length];
+  return pct === 100 ? color : `color-mix(in oklab, ${color} ${pct}%, white)`;
+}
+export const TINT_COUNT = TINTS.length;

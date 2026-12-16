@@ -4,6 +4,17 @@ Eine Börsensimulation mit Spielgeld: Du kaufst und verkaufst echte US-Aktien, U
 
 Die App läuft im Browser und lässt sich auf dem Mac (Safari → „Zum Dock hinzufügen“) und auf dem iPad (Safari → Teilen → „Zum Home-Bildschirm“) wie eine eigene App installieren.
 
+## Was die App kann
+
+- **Handeln wie an der Börse:** Kaufen und Verkaufen per Betrag oder Stückzahl, Limit- und Stop-Orders, Watchlist, Depot mit Gewinn/Verlust, Verlauf des Vermögens und Vergleich mit S&P 500 & Co.
+- **Hebel und Short (neu in 1.3):** Long mit 2×, 5× oder 10×, Short ohne Hebel oder mit 2×, 5× oder 10× – für Aktien, ETFs und Kryptowährungen. Vor dem Eröffnen zeigt die App Einsatz, Positionsgröße und den Kurs, bei dem automatisch geschlossen wird. Ab 25 % Verlust des Einsatzes gibt es eine Warnung, bei 50 % wird die Position automatisch geschlossen; Finanzierungskosten laufen pro Tag mit. Gehandelt wird nur zu Börsenzeiten, Krypto rund um die Uhr.
+- **Kapitalertragsteuer (optional, neu in 1.3):** deutsche Abgeltungsteuer (25 % plus Soli = 26,375 %, wahlweise mit Kirchensteuer), Sparerpauschbetrag, Verlustverrechnung mit Aktien- und allgemeinem Verlusttopf, Teilfreistellung für Aktien-ETFs und Krypto nach § 23 EStG (steuerfrei nach einem Jahr Haltedauer, Freigrenze 1.000 €). Gewinne vor und nach Steuer und eine Jahresübersicht. Vereinfachung: 1 $ zählt wie 1 €.
+- **ETF & Sparplan (neu in 1.3):** Sparplan-Rechner mit Schiebereglern, Zinseszins-Diagramm und Inflationsvergleich, ETF-Grundwissen und das geplante Altersvorsorgedepot mit Quellen. Keine Anlageberatung.
+- **Lexikon:** über 370 Begriffe in 13 Kategorien – mit Suche, Kategorien, A–Z, „Einfach erklärt“ und „Siehe auch“. Auf iPad und Mac in zwei Spalten.
+- **Depot-Ring:** innen die Arten (Aktien, ETFs, Krypto, Hebel & Short, Bargeld), außen die einzelnen Positionen, mit Details beim Antippen.
+- **Käufe im Chart:** Jeder Kauf und Verkauf erscheint als Markierung im Kurschart, dazu eine gestrichelte Linie für den Ø-Kaufkurs.
+- **Verfasser-Bereich:** Mit einem geheimen Code kann der Verfasser Spielgeld aufladen. Im Code steht nur ein PBKDF2-Hash (600.000 Runden) – der Code selbst nirgends. Aufladungen zählen nicht als Gewinn.
+
 ## Daten
 
 - **Kurse:** [Finnhub](https://finnhub.io) (Echtzeit, US-Börse, kostenloser Schlüssel). Kryptowährungen kommen in US-Dollar von der Börse Coinbase, ebenfalls über Finnhub, und sind rund um die Uhr handelbar. Jeder Kurs zeigt seine Uhrzeit. Wenn kein aktueller Kurs da ist, zeigt die App das an und erfindet keinen Kurs.
